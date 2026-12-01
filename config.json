@@ -18,6 +18,19 @@
 
   "digest": { "enabled": true, "hour": 20, "max_items": 15 },
 
+  "tiktok": {
+    "_nota": "Rubrica 'Le notizie più interessanti del giorno': ogni giorno dopo l'ora indicata (ora italiana) ti arrivano su Telegram le notizie migliori per un video TikTok, con gancio, punti da dire e hashtag. Con /tiktok la ricevi subito.",
+    "enabled": true,
+    "hour": 17,
+    "count": 4,
+    "window_hours": 24,
+    "max_per_category": 2,
+    "min_score": 4.0,
+    "min_sources_press": 2,
+    "use_llm": true,
+    "repeat_days": 7
+  },
+
   "quiet_hours": {
     "_nota": "Di notte le notifiche arrivano senza suono, tranne quelle con punteggio >= override_score.",
     "enabled": true,

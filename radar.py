@@ -89,6 +89,8 @@ DEFAULT_CONFIG = {
     "deep_read": {"enabled": True, "min_score": 5.0, "max_per_run": 8, "max_chars": 3000,
                   "batch_size": 2, "fetch_timeout": 15, "budget_seconds": 150},
     "digest": {"enabled": True, "hour": 20, "max_items": 15},
+    "tiktok": {"enabled": True, "hour": 17, "count": 4, "window_hours": 24, "max_per_category": 2,
+               "min_score": 4.0, "use_llm": True, "repeat_days": 7},
     "quiet_hours": {"enabled": True, "start": "00:30", "end": "07:30", "override_score": 9.0},
     "weights": {"impact": 0.45, "audience_fit": 0.35, "traffic": 0.20},
     "insider_reliability": 0.95,
@@ -260,7 +262,7 @@ def validate_config(cfg):
 def new_state():
     return {
         "version": 1, "seen": {}, "stories": [], "digest_queue": [], "pending": [],
-        "attempts": {}, "source_health": {}, "llm": {}, "last_digest_date": "", "last_run": "", "control": {},
+        "attempts": {}, "source_health": {}, "llm": {}, "last_digest_date": "", "last_tiktok_date": "", "tiktok_used": {}, "last_run": "", "control": {},
     }
 
 
@@ -1164,7 +1166,7 @@ class LLMRater:
     def _out_of_time(self):
         return self.global_deadline is not None and time.monotonic() > self.global_deadline
 
-    def _rate_batch(self, user):
+    def _rate_batch(self, user, system=None):
         delays = list(self.cfg.get("llm_retry_seconds", [4, 10]))
         cap = float(self.cfg.get("llm_provider_fail_seconds", 60))
         for p in self.providers:
@@ -1177,7 +1179,7 @@ class LLMRater:
                 _LLM_DEADLINE[0] = t0 + max(1.0, cap - self.fail_time.get(p.name, 0.0))
                 try:
                     _check_budget()
-                    text = p.generate(self.system, user)
+                    text = p.generate(system or self.system, user)
                 except LLMError as e:
                     self.fail_time[p.name] = self.fail_time.get(p.name, 0.0) + (time.monotonic() - t0)
                     if e.kind == "budget":
@@ -1204,6 +1206,25 @@ class LLMRater:
 
     def __call__(self, clusters):
         return self._run(clusters, self.cfg["batch_size"], float(self.cfg.get("llm_budget_seconds", 240)), RATE_INTRO)
+
+    def tiktok(self, picks):
+        """Una sola richiesta: gancio, punti chiave, idea visiva e hashtag per i video TikTok. Se fallisce, nessun danno."""
+        self.global_deadline = time.monotonic() + float(self.cfg["tiktok"].get("budget_seconds", 90))
+        payload = {"notizie": [{"id": p["id"], "titolo": p["headline"], "sintesi": p["summary"], "perche_interessa": p["why"],
+                                "categoria": p["category"], "affidabilita": p["reliability"]} for p in picks]}
+        user = TIKTOK_INTRO + "\n\n" + json.dumps(payload, ensure_ascii=False)
+        out = {}
+        for raw in self._rate_batch(user, system=TIKTOK_SYSTEM):
+            pid = str(raw.get("id", ""))
+            pts = raw.get("punti") or []
+            tags = raw.get("hashtag") or []
+            out[pid] = {
+                "gancio": clean_text(str(raw.get("gancio", "")), 160),
+                "punti": [clean_text(str(x), 140) for x in pts if str(x).strip()][:4] if isinstance(pts, list) else [],
+                "visual": clean_text(str(raw.get("visual", "")), 160),
+                "hashtag": [("#" + re.sub(r"\W", "", str(t))) for t in tags if re.sub(r"\W", "", str(t))][:6] if isinstance(tags, list) else [],
+            }
+        return out
 
     def deep(self, clusters):
         """Seconda valutazione, fatta leggendo il testo dell'articolo."""
@@ -1534,7 +1555,7 @@ def deep_read(to_rate, ratings, rater, cfg, now, stats):
             stats["unreadable"] += 1
 
 
-def recent_known(stories, cfg, now, hours=24, limit=12):
+def recent_known(stories, cfg, now, hours=24, limit=25, with_summary=8):
     """Le notizie degli ultimi giorni (avvisate o nel riepilogo): servono a riconoscere i doppioni."""
     out = []
     dmin = float(cfg["thresholds"]["digest_min"])
@@ -1547,10 +1568,21 @@ def recent_known(stories, cfg, now, hours=24, limit=12):
                 continue
         except Exception:
             continue
-        out.append({"id": st["id"], "titolo": r.get("headline_it") or st["title"], "sintesi": (r.get("summary_it") or "")[:120]})
+        summ = (r.get("summary_it") or "")[:120] if len(out) < with_summary else ""
+        out.append({"id": st["id"], "titolo": r.get("headline_it") or st["title"], "sintesi": summ})
         if len(out) >= limit:
             break
     return out
+
+
+def same_headline(a, b):
+    """Titoli italiani quasi uguali (stesso fatto riscritto dal modello): molto restrittivo, per non unire fatti diversi
+    sullo stesso titolo (per esempio 'cast di Avengers' e 'nuove immagini di Avengers')."""
+    a, b = set(a), set(b)
+    if not a or not b:
+        return False
+    shared = len(a & b)
+    return shared >= 4 and shared / min(len(a), len(b)) >= 0.7
 
 
 def drop_duplicates(to_rate, ratings, stories, known_ids, seen, state, report, stats, now):
@@ -1585,13 +1617,33 @@ def drop_duplicates(to_rate, ratings, stories, known_ids, seen, state, report, s
                                 "doppione di: " + (ratings[target].get("headline_it") or t_c.rep.title)[:60])
         ratings.pop(c.cid, None)
     keep = []
+    recent = [st for st in stories if not st.get("ignored") and st.get("rating") and now - parse_iso(st["t0"]) <= dt.timedelta(hours=36)]
+    kept_tokens = []  # (cluster, token del titolo) delle notizie tenute in questo giro
     for c in to_rate:
         if c.cid in removed:
             continue
         r = ratings.get(c.cid)
         st = byid.get((r or {}).get("duplicate_of", ""))  # (1) di una già avvisata
+        if r and not r["ignore"] and not st:
+            # (3) rete di sicurezza: titolo italiano quasi identico a una notizia già in memoria o a un'altra di questo giro
+            toks = title_tokens(r.get("headline_it") or "")
+            st = next((x for x in recent if same_headline(toks, title_tokens((x.get("rating") or {}).get("headline_it") or ""))), None)
+            if st is None:
+                twin = next((k for k, kt in kept_tokens if same_headline(toks, kt)), None)
+                if twin is not None:
+                    twin.items.extend(i for i in c.items if i.id not in {x.id for x in twin.items})
+                    stats["matched"] += 1
+                    report["d:" + c.cid] = (0.0, {"headline_it": r.get("headline_it") or c.rep.title, "na": True},
+                                            "doppione di: " + (ratings.get(twin.cid, {}).get("headline_it") or twin.rep.title)[:60])
+                    ratings.pop(c.cid, None)
+                    continue
+            else:
+                byid[st["id"]] = st
+                r["duplicate_of"] = st["id"]
         if not st or r["ignore"]:
             keep.append(c)
+            if r and not r["ignore"]:
+                kept_tokens.append((c, title_tokens(r.get("headline_it") or "")))
             continue
         for it in c.items:
             add_source(st, it)
@@ -1742,8 +1794,144 @@ def maybe_send_digest(cfg, state, now, notifier, force=False):
     return ok
 
 
+# --------------------------------------------------------------------------- rubrica TikTok: "le notizie più interessanti del giorno"
+TIKTOK_SYSTEM = (
+    "Sei l'autore dei video TikTok di PopVault, rivista italiana di cultura pop (cinema, serie TV, videogiochi, fumetti). "
+    "Per ogni notizia prepara l'idea di un video verticale da 30-45 secondi, in italiano, tono diretto e curioso, senza clickbait falso. "
+    "Usa SOLO i fatti che ti vengono dati: non inventare date, nomi o dettagli. Le notizie sono tutte confermate: non aggiungere supposizioni o condizionali. Rispondi SOLO con JSON valido, senza testo extra."
+)
+TIKTOK_INTRO = (
+    "Per ciascuna notizia restituisci: \"gancio\" (la frase di apertura, max 15 parole, che fa restare a guardare), "
+    "\"punti\" (da 3 a 4 frasi brevi da dire in sequenza), \"visual\" (che immagini o clip mostrare), "
+    "\"hashtag\" (da 3 a 5, senza #). Formato: "
+    "{\"items\":[{\"id\":\"...\",\"gancio\":\"...\",\"punti\":[\"...\"],\"visual\":\"...\",\"hashtag\":[\"...\"]}]}"
+)
+
+
+def tiktok_pool(state, cfg, now):
+    """Le notizie delle ultime ore adatte a un video, con un punteggio di 'interesse per TikTok'."""
+    t = cfg["tiktok"]
+    used = state.get("tiktok_used") or {}
+    out = []
+    for st in state.get("stories", []):
+        r = st.get("rating") or {}
+        if st.get("ignored") or st.get("own") or not r or st["id"] in used:
+            continue
+        if st.get("score", 0) < float(t["min_score"]):
+            continue
+        # solo notizie certe: mai rumor/opinione; articolo non letto per intero = escluso;
+        # "stampa" solo se confermata da almeno 2 testate diverse
+        rel, nsrc = r.get("reliability"), len({x["name"] for x in st["sources"]})
+        if rel not in ("ufficiale", "trade") and not (rel == "stampa" and nsrc >= int(t.get("min_sources_press", 2))):
+            continue
+        if r.get("deep") is False:
+            continue
+        try:
+            if now - parse_iso(st["t0"]) > dt.timedelta(hours=float(t["window_hours"])):
+                continue
+        except Exception:
+            continue
+        rank = 0.5 * float(st["score"]) + 0.5 * float(r.get("traffic", 0))
+        if st["sources"] and not any(s.get("link") for s in st["sources"]):
+            continue
+        out.append((rank, st))
+    out.sort(key=lambda x: -x[0])
+    return out
+
+
+def pick_tiktok(state, cfg, now):
+    t = cfg["tiktok"]
+    picks, cats, franchises, toks = [], {}, set(), []
+    for rank, st in tiktok_pool(state, cfg, now):
+        r = st["rating"]
+        cat = r.get("category", "altro")
+        fr = norm_text(r.get("franchise", "")).strip()
+        ht = title_tokens(r.get("headline_it") or st["title"])
+        if cats.get(cat, 0) >= int(t["max_per_category"]) or (fr and fr in franchises) or any(same_headline(ht, o) for o in toks):
+            continue
+        cats[cat] = cats.get(cat, 0) + 1
+        if fr:
+            franchises.add(fr)
+        toks.append(ht)
+        picks.append({"id": st["id"], "rank": round(rank, 2), "score": st["score"], "category": cat,
+                      "reliability": r.get("reliability", "stampa"), "headline": r.get("headline_it") or st["title"],
+                      "summary": r.get("summary_it") or "", "why": r.get("why") or "", "angle": r.get("angle") or "",
+                      "n_sources": len(st["sources"]), "sources": st["sources"][:3]})
+        if len(picks) >= int(t["count"]):
+            break
+    return picks
+
+
+def build_tiktok_messages(picks, extras, local_dt):
+    msgs = []
+    for n, p in enumerate(picks, 1):
+        x = extras.get(p["id"]) or {}
+        msg = {"kind": "tiktok", "silent": False}
+        for k, f in FORMATTERS.items():
+            lines = []
+            if n == 1:
+                lines.append(f.b("🎬 Le notizie più interessanti del giorno") + " — " + f.esc("idee per TikTok, %s" % local_dt.strftime("%d/%m")))
+                lines.append("")
+            lines.append("%s %s %s" % (f.b("%d/%d" % (n, len(picks))), CATEGORY_EMOJI.get(p["category"], "📰"), f.b(p["headline"])))
+            if p["summary"]:
+                lines.append(f.esc(_short(p["summary"], 300)))
+            lines.append("✅ " + f.esc("Confermata: %s" % RELIABILITY_LABEL.get(p["reliability"], p["reliability"]).lower()
+                                        + (" (%d fonti)" % p["n_sources"] if p["n_sources"] > 1 else "")))
+            if x.get("gancio"):
+                lines.append("🪝 " + f.b("Gancio: ") + f.esc("«%s»" % x["gancio"]))
+            if x.get("punti"):
+                lines.append("📌 " + f.b("Da dire:"))
+                lines.extend("• " + f.esc(q) for q in x["punti"])
+            elif p["why"]:
+                lines.append("💡 " + f.esc(_short(p["why"], 220)))
+            if x.get("visual"):
+                lines.append("🎥 " + f.esc(x["visual"]))
+            elif p["angle"]:
+                lines.append("✍️ " + f.esc(_short(p["angle"], 180)))
+            if x.get("hashtag"):
+                lines.append(f.esc(" ".join(x["hashtag"])))
+            lines.append("🔗 " + " · ".join(f.a(s["name"], s["link"]) for s in p["sources"] if s.get("link")))
+            msg[k] = "\n".join(lines)
+        msgs.append(msg)
+    return msgs
+
+
+def maybe_send_tiktok(cfg, state, now, notifier, rater=None, force=False):
+    t = cfg["tiktok"]
+    if not t["enabled"] and not force:
+        return False
+    local = now.astimezone(get_tz(cfg))
+    today = local.date().isoformat()
+    if not force and (local.hour < int(t["hour"]) or state.get("last_tiktok_date") == today):
+        return False
+    picks = pick_tiktok(state, cfg, now)
+    if not picks:
+        if force:
+            notifier.send(simple_message("Per la rubrica TikTok non c'è ancora nessuna notizia adatta nelle ultime %d ore." % int(t["window_hours"]), silent=True))
+        return False
+    extras = {}
+    gen = getattr(rater, "tiktok", None)
+    if t.get("use_llm", True) and gen:
+        try:
+            extras = gen(picks)
+        except Exception as e:  # la rubrica esce comunque, con i testi già in memoria
+            log("  [tiktok] idee video non generate: %s" % e)
+    msgs = build_tiktok_messages(picks, extras, local)
+    if not notifier.send(msgs[0]):
+        return False
+    for m in msgs[1:]:
+        notifier.send(m)
+    state["last_tiktok_date"] = today
+    used = state.setdefault("tiktok_used", {})
+    for p in picks:
+        used[p["id"]] = iso(now)
+    cutoff = now - dt.timedelta(days=int(t["repeat_days"]))
+    state["tiktok_used"] = {k: v for k, v in used.items() if parse_iso(v) > cutoff}
+    return True
+
+
 # --------------------------------------------------------------------------- comandi da Telegram
-MENU_VERSION = 2
+MENU_VERSION = 3
 MENU = [
     ("stato", "Come sta andando il Radar"),
     ("pausa", "Ferma le notifiche"),
@@ -1751,6 +1939,7 @@ MENU = [
     ("soglia", "Cambia la soglia, es. /soglia 8"),
     ("silenzio", "Notifiche senza suono, es. /silenzio 2h"),
     ("riepilogo", "Mandami subito il riepilogo"),
+    ("tiktok", "Le 4 notizie del giorno per TikTok"),
     ("fonti", "Elenco delle fonti"),
     ("perche", "Perché non ho ricevuto una notizia, es. /perche stranger things"),
     ("aiuto", "Lista dei comandi"),
@@ -1763,6 +1952,7 @@ HELP_TEXT = (
     "/soglia 8 - ricevi solo notizie da 8 in su (/soglia reset per tornare al valore normale)\n"
     "/silenzio 2h - notifiche senza suono per 2 ore (/silenzio off per annullare)\n"
     "/riepilogo - ti mando subito il riepilogo\n"
+    "/tiktok - ti mando subito le 4 notizie del giorno per i video TikTok\n"
     "/fonti - elenco delle fonti e di quelle con problemi\n"
     "/perche stranger things - cerco quella notizia nelle fonti e ti dico che fine ha fatto e con che punteggio"
 )
@@ -1846,6 +2036,8 @@ def handle_command(text, cfg, state, now):
             return "Dimmi per quanto, per esempio /silenzio 2h oppure /silenzio 90m", None
         ctl["mute_until"] = iso(now + d)
         return "Notifiche senza suono fino alle %s." % _local_hm(ctl["mute_until"], cfg), None
+    if cmd == "tiktok":
+        return "Preparo le notizie per TikTok…", "tiktok"
     if cmd in ("riepilogo", "digest"):
         return "Preparo il riepilogo…", "digest"
     if cmd in ("perche", "why", "cerca"):
@@ -2537,6 +2729,7 @@ def main(argv=None):
         print_report(state, cfg)
         for a in sorted(x for x in actions if x.startswith("why:")):
             notifier.send(simple_message(explain_keyword(a[4:], items, cfg, state, now), silent=False))
+        maybe_send_tiktok(cfg, state, now, notifier, rater, force="tiktok" in actions)
         sent = maybe_send_digest(cfg, state, now, notifier, force="digest" in actions)
         if "digest" in actions and not sent:
             notifier.send(simple_message("Il riepilogo è vuoto: non c'è niente in coda.", silent=True))
