@@ -1896,13 +1896,26 @@ def build_tiktok_messages(picks, extras, local_dt):
     return msgs
 
 
+def _hm_minutes(v):
+    """18 -> 1080, "18:30" -> 1110, "18.30" -> 1110. Se il valore non si capisce, usa le 17:00."""
+    try:
+        txt = str(v).strip().replace(".", ":").replace(",", ":")
+        h, _, m = txt.partition(":")
+        h, m = int(h), int(m or 0)
+        if 0 <= h <= 23 and 0 <= m <= 59:
+            return h * 60 + m
+    except ValueError:
+        pass
+    return 17 * 60
+
+
 def maybe_send_tiktok(cfg, state, now, notifier, rater=None, force=False):
     t = cfg["tiktok"]
     if not t["enabled"] and not force:
         return False
     local = now.astimezone(get_tz(cfg))
     today = local.date().isoformat()
-    if not force and (local.hour < int(t["hour"]) or state.get("last_tiktok_date") == today):
+    if not force and (local.hour * 60 + local.minute < _hm_minutes(t["hour"]) or state.get("last_tiktok_date") == today):
         return False
     picks = pick_tiktok(state, cfg, now)
     if not picks:
