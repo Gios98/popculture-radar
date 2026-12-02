@@ -28,10 +28,12 @@ import gzip
 import hashlib
 import html
 import ipaddress
+import base64
 import json
 import os
 import re
 import sys
+import textwrap
 import time
 import unicodedata
 import urllib.error
@@ -2268,10 +2270,11 @@ __TOPDIV__
 <div class="rr-chips" id="rr-sts"></div>
 <div class="rr-n" id="rr-n"></div>
 <div id="rr-list"></div>
-<script type="application/json" id="radar-data" data-cfasync="false" data-no-optimize="1" data-no-defer="1">__DATA__</script>
+<script type="text/plain" id="radar-data" data-cfasync="false" data-no-optimize="1" data-no-defer="1">__DATA__</script>
 <script data-cfasync="false" data-no-optimize="1" data-no-defer="1">
 (function(){
-var D;try{D=JSON.parse(document.getElementById('radar-data').textContent);}catch(e){D={meta:{},rows:[]};}
+function dec(s){var b=atob(String(s).replace(/[^A-Za-z0-9+\/=]/g,'')),u=new Uint8Array(b.length);for(var i=0;b.length>i;i++)u[i]=b.charCodeAt(i);return JSON.parse(new TextDecoder('utf-8').decode(u));}
+var D;try{D=dec(document.getElementById('radar-data').textContent);}catch(e){D={meta:{},rows:[]};}
 var CATS=[['all','Tutte'],['film','🎬 Film'],['serie_tv','📺 Serie TV'],['videogiochi','🎮 Giochi'],['fumetti','🦸 Fumetti'],['manga','📚 Manga'],['anime','🎌 Anime'],['altro','📰 Altro']];
 var STS=[['alert','🔥 Avvisi'],['digest','🗞 Riepilogo'],['low','Sotto soglia'],['ignored','Scartate'],['own','Nostre']];
 var CATL={film:'Film',serie_tv:'Serie TV',videogiochi:'Videogiochi',fumetti:'Fumetti',manga:'Manga',anime:'Anime',altro:'Altro'};
@@ -2304,20 +2307,20 @@ function toks(t){
   if(w.length>=3)out[w]=1;});
  return Object.keys(out);}
 function sameTopic(a,b){
- for(var i=0;i<a.length;i++)for(var j=0;j<b.length;j++){
+ for(var i=0;a.length>i;i++)for(var j=0;b.length>j;j++){
   var x=a[i],y=b[j],n=0;x.forEach(function(w){if(y.indexOf(w)>=0)n++;});
   if(n>=2&&n/Math.min(x.length,y.length)>=0.34)return true;}
  return false;}
 function topNews(){
  var T=(D.meta&&D.meta.top)||{},now=Date.now(),win=(T.win||24)*3600000,cnt=T.count||4,cap=T.cap||2,mins=T.min_score||4,ms=T.min_press||2;
  var pool=(D.rows||[]).filter(function(r){
-  if(r.st==='ignored'||r.st==='own'||r.sc<mins||r.dp===false)return false;
+  if(r.st==='ignored'||r.st==='own'||mins>r.sc||r.dp===false)return false;
   if(now-Date.parse(r.p)>win)return false;
   return r.rel==='ufficiale'||r.rel==='trade'||(r.rel==='stampa'&&(r.src||[]).length>=ms);});
  pool.forEach(function(r){r._k=0.5*r.sc+0.5*r.tr;});
  pool.sort(function(a,b){return b._k-a._k;});
  var out=[],cats={},frs={},seen=[];
- for(var i=0;i<pool.length&&out.length<cnt;i++){
+ for(var i=0;pool.length>i&&cnt>out.length;i++){
   var r=pool[i],fr=(r.f||'').toLowerCase().trim(),sets=[toks(r.h),toks(r.ot)].filter(function(x){return x.length;});
   if((cats[r.cat]||0)>=cap||(fr&&frs[fr])||sameTopic(sets,seen))continue;
   cats[r.cat]=(cats[r.cat]||0)+1;if(fr)frs[fr]=1;seen=seen.concat(sets);out.push(r);}
@@ -2339,7 +2342,7 @@ function render(){
  var rows=(D.rows||[]).filter(function(r){
   if(!S.sts[r.st])return false;
   if(S.cat!=='all'&&r.cat!==S.cat)return false;
-  if(r.sc<min)return false;
+  if(min>r.sc)return false;
   if(now-Date.parse(r.p)>win)return false;
   if(q){var hay=((r.h||'')+' '+(r.ot||'')+' '+(r.s||'')+' '+(r.f||'')+' '+(r.src||[]).map(function(s){return s.n;}).join(' ')).toLowerCase();if(hay.indexOf(q)<0)return false;}
   return true;});
@@ -2380,8 +2383,8 @@ chips();render();
 setInterval(render,60000);
 setInterval(function(){
  try{fetch(location.pathname+'?r='+Date.now(),{credentials:'same-origin',cache:'no-store'}).then(function(r){return r.text();}).then(function(t){
-  var m=t.match(/<script type="application\/json" id="radar-data"[^>]*>([\s\S]*?)<\/script>/);if(!m)return;
-  var nd=JSON.parse(m[1]);if(nd&&nd.meta&&nd.meta.gen!==(D.meta||{}).gen){D=nd;render();}}).catch(function(){});}catch(e){}
+  var m=t.match(/<script type="text\/plain" id="radar-data"[^>]*>([\s\S]*?)<\/script>/);if(!m)return;
+  var nd=dec(m[1]);if(nd&&nd.meta&&nd.meta.gen!==(D.meta||{}).gen){D=nd;render();}}).catch(function(){});}catch(e){}
 },90000);
 })();
 </script>
@@ -2448,8 +2451,9 @@ def build_press_html(state, cfg, now, variant=0):
             "top": {"count": int(tk["count"]), "cap": int(tk["max_per_category"]), "win": float(tk["window_hours"]),
                     "min_score": float(tk["min_score"]), "min_press": int(tk.get("min_sources_press", 2))},
             "stop": sorted(STOPWORDS)}
-    payload = json.dumps({"meta": meta, "rows": rows}, ensure_ascii=False, separators=(",", ":"))
-    payload = payload.replace("</", "<\\/").replace("<!--", "<\\!--").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+    raw = json.dumps({"meta": meta, "rows": rows}, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    # in base64: niente link, "&", "<" o emoji nel testo salvato, quindi nulla che i filtri di WordPress possano alterare
+    payload = "\n".join(textwrap.wrap(base64.b64encode(raw).decode("ascii"), 200))
     page = (PRESS_HTML.replace("__TOPDIV__", PRESS_TOPDIV if variant < 2 else "")
             .replace("__TITLE__", html.escape(cfg["wordpress"]["title"])).replace("__DATA__", payload))
     return page, digest
@@ -2522,7 +2526,8 @@ def publish_wordpress(state, cfg, now, force=False):
         return None
     # se il sito rifiuta la pagina completa (errore 500), si riprova con versioni più leggere: meglio una pagina ridotta che nessuna
     start = 0
-    if int(mem.get("pv", 0)) > 0 and mem.get("vt") and (now - parse_iso(mem["vt"])) < dt.timedelta(hours=3):
+    tpl = hashlib.sha1(PRESS_HTML.encode("utf-8")).hexdigest()[:8]
+    if int(mem.get("pv", 0)) > 0 and mem.get("vt") and mem.get("pv_tpl") == tpl and (now - parse_iso(mem["vt"])) < dt.timedelta(hours=3):
         start = int(mem["pv"])
     last_err = None
     for variant in range(start, 5):
@@ -2542,8 +2547,9 @@ def publish_wordpress(state, cfg, now, force=False):
         if variant == 0:
             mem.pop("pv", None)
             mem.pop("vt", None)
+            mem.pop("pv_tpl", None)
         else:
-            mem["pv"], mem["vt"] = variant, iso(now)
+            mem["pv"], mem["vt"], mem["pv_tpl"] = variant, iso(now), tpl
         return link
     mem["fail_t"] = iso(now)
     log("  [wordpress] nessuna versione accettata, nemmeno la pagina vuota: il problema è del sito (memoria, plugin o revisioni), non del contenuto")
