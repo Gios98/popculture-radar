@@ -2502,13 +2502,28 @@ def _wp_find_page(w, slug):
     return res[0] if isinstance(res, list) and res else None
 
 
-def _wp_cleanup_revisions(w, page_id):
+def _wp_cleanup_revisions(w, page_id, budget_s=20):
+    """Cancella le revisioni della pagina (WordPress ne crea una a ogni aggiornamento).
+    Se si accumulano, il sito le carica tutte quando salva e finisce la memoria (errore 500)."""
+    deleted, more, t0 = 0, False, time.monotonic()
     try:
-        revs = _wp_call(w, "GET", "/wp/v2/pages/%s/revisions?per_page=50&_fields=id" % page_id)
-        for rev in (revs or [])[:30]:
-            _wp_call(w, "DELETE", "/wp/v2/pages/%s/revisions/%s?force=true" % (page_id, rev["id"]))
-    except (WPError, KeyError, TypeError):
-        pass  # best effort: se le revisioni sono già disattivate non c'è nulla da ripulire
+        while time.monotonic() - t0 < budget_s:
+            revs = _wp_call(w, "GET", "/wp/v2/pages/%s/revisions?per_page=100&_fields=id" % page_id) or []
+            if not revs:
+                more = False
+                break
+            more = True
+            for rev in revs:
+                if time.monotonic() - t0 >= budget_s:
+                    break
+                _wp_call(w, "DELETE", "/wp/v2/pages/%s/revisions/%s?force=true" % (page_id, rev["id"]))
+                deleted += 1
+    except (WPError, KeyError, TypeError) as e:
+        if deleted or "404" not in str(e):
+            log("  [wordpress] pulizia revisioni interrotta: %s" % str(e)[:200])
+    if deleted:
+        log("  [wordpress] revisioni vecchie cancellate: %d%s" % (deleted, " (ce ne sono ancora: continuo ai prossimi giri)" if more else ""))
+    return deleted, more
 
 
 def publish_wordpress(state, cfg, now, force=False):
@@ -2524,6 +2539,9 @@ def publish_wordpress(state, cfg, now, force=False):
     fresh_enough = mem.get("t") and (now - parse_iso(mem["t"])) < dt.timedelta(minutes=float(wp["heartbeat_minutes"]))
     if not force and mem.get("hash") == digest and fresh_enough:
         return None
+    if mem.get("id") and (force or mem.get("rev_more", True)):
+        # prima di salvare: togliere le revisioni accumulate, che sono la causa più probabile dell'errore di memoria
+        _, mem["rev_more"] = _wp_cleanup_revisions(w, mem["id"], budget_s=480 if force else 90)
     # se il sito rifiuta la pagina completa (errore 500), si riprova con versioni più leggere: meglio una pagina ridotta che nessuna
     start = 0
     tpl = hashlib.sha1(PRESS_HTML.encode("utf-8")).hexdigest()[:8]
@@ -2584,7 +2602,7 @@ def _wp_publish(state, cfg, w, page, digest, now):
     if not pid:
         raise WPError("il sito non ha restituito l'identificativo della pagina")
     mem.update(id=pid, hash=digest, t=iso(now), link=res.get("link", ""))
-    _wp_cleanup_revisions(w, pid)
+    _, mem["rev_more"] = _wp_cleanup_revisions(w, pid)
     _wp_verify(w, pid, body["content"], page)
     return res.get("link") or ""
 
