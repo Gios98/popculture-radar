@@ -2436,8 +2436,8 @@ PRESS_TOPDIV = '<div class="rr-top" id="rr-top"></div>'
 
 def build_press_html(state, cfg, now, variant=0):
     """Costruisce la pagina della rassegna. Ritorna (html, impronta dei dati)."""
-    # variant 0 = pagina completa; 1 = meno notizie (150); 2 = in più senza il riquadro Top 4
-    rows = press_rows(state, cfg, now, limit=150 if variant >= 1 else None)
+    # variant 0 = pagina completa; 1 = 150 notizie; 2 = in più senza Top 4; 3 = 30 notizie; 4 = pagina vuota (solo per capire se il sito accetta qualcosa)
+    rows = press_rows(state, cfg, now, limit={0: None, 1: 150, 2: 150, 3: 30}.get(variant, 0)) if variant < 4 else []
     ctl = state.get("control") or {}
     thr = float(ctl.get("threshold") or cfg["thresholds"]["notify"])
     stable = json.dumps({"rows": rows, "thr": thr, "paused": bool(ctl.get("paused")), "tpl": hashlib.sha1(PRESS_HTML.encode("utf-8")).hexdigest()[:8]},
@@ -2500,7 +2500,7 @@ def _wp_find_page(w, slug):
 
 def _wp_cleanup_revisions(w, page_id):
     try:
-        revs = _wp_call(w, "GET", "/wp/v2/pages/%s/revisions?per_page=50" % page_id)
+        revs = _wp_call(w, "GET", "/wp/v2/pages/%s/revisions?per_page=50&_fields=id" % page_id)
         for rev in (revs or [])[:30]:
             _wp_call(w, "DELETE", "/wp/v2/pages/%s/revisions/%s?force=true" % (page_id, rev["id"]))
     except (WPError, KeyError, TypeError):
@@ -2514,6 +2514,8 @@ def publish_wordpress(state, cfg, now, force=False):
     if not (w and wp.get("enabled", True)):
         return None
     mem = state.setdefault("wp", {})
+    if not force and mem.get("fail_t") and (now - parse_iso(mem["fail_t"])) < dt.timedelta(minutes=30):
+        return None  # il sito ha rifiutato tutto poco fa: inutile insistere (ogni tentativo pesa sul sito)
     page, digest = build_press_html(state, cfg, now)
     fresh_enough = mem.get("t") and (now - parse_iso(mem["t"])) < dt.timedelta(minutes=float(wp["heartbeat_minutes"]))
     if not force and mem.get("hash") == digest and fresh_enough:
@@ -2523,7 +2525,7 @@ def publish_wordpress(state, cfg, now, force=False):
     if int(mem.get("pv", 0)) > 0 and mem.get("vt") and (now - parse_iso(mem["vt"])) < dt.timedelta(hours=3):
         start = int(mem["pv"])
     last_err = None
-    for variant in range(start, 3):
+    for variant in range(start, 5):
         if variant:
             page, digest = build_press_html(state, cfg, now, variant)
         try:
@@ -2532,16 +2534,19 @@ def publish_wordpress(state, cfg, now, force=False):
             if "500" not in str(e) and "critico" not in str(e).lower():
                 raise
             last_err = e
-            log("  [wordpress] versione %d rifiutata dal sito: %s" % (variant, str(e)[:300]))
+            log("  [wordpress] versione %d (%d KB) rifiutata dal sito: %s" % (variant, len(page) // 1024, str(e)[:300]))
             continue
         if variant:
             log("  [wordpress] pagina pubblicata in versione %d%s" % (variant, " (ridotta)" if variant else ""))
+        mem.pop("fail_t", None)
         if variant == 0:
             mem.pop("pv", None)
             mem.pop("vt", None)
         else:
             mem["pv"], mem["vt"] = variant, iso(now)
         return link
+    mem["fail_t"] = iso(now)
+    log("  [wordpress] nessuna versione accettata, nemmeno la pagina vuota: il problema è del sito (memoria, plugin o revisioni), non del contenuto")
     raise last_err
 
 
@@ -2574,7 +2579,38 @@ def _wp_publish(state, cfg, w, page, digest, now):
         raise WPError("il sito non ha restituito l'identificativo della pagina")
     mem.update(id=pid, hash=digest, t=iso(now), link=res.get("link", ""))
     _wp_cleanup_revisions(w, pid)
+    _wp_verify(w, pid, body["content"], page)
     return res.get("link") or ""
+
+
+def _first_diff(a, b):
+    n = min(len(a), len(b))
+    i = 0
+    while i < n and a[i] == b[i]:
+        i += 1
+    return i if (i < n or len(a) != len(b)) else -1
+
+
+def _wp_verify(w, pid, sent_raw, sent_page):
+    """Diagnosi: rilegge la pagina dal sito e segnala se WordPress ha alterato il codice (caratteri cambiati o tolti)."""
+    try:
+        got = _wp_call(w, "GET", "/wp/v2/pages/%s?context=edit&_fields=content" % pid)
+        c = got.get("content") or {}
+        for label, sent, back in (("salvata", sent_raw, c.get("raw")), ("mostrata", sent_page, c.get("rendered"))):
+            if not isinstance(back, str):
+                continue
+            back = re.sub(r"^<!-- /?wp:html -->\s*|\s*<!-- /?wp:html -->$", "", back.strip())
+            sent = re.sub(r"^<!-- /?wp:html -->\s*|\s*<!-- /?wp:html -->$", "", sent.strip()) if label == "salvata" else sent
+            i = _first_diff(sent.strip(), back)
+            if i < 0:
+                log("  [wordpress] controllo pagina %s: identica a quella inviata" % label)
+            else:
+                a, b = sent.strip(), back
+                line = a.count("\n", 0, i) + 1
+                log("  [wordpress] controllo pagina %s: DIVERSA alla posizione %d (riga %d). Inviato: %r | Sul sito: %r"
+                    % (label, i, line, a[max(0, i - 40): i + 60], b[max(0, i - 40): i + 60]))
+    except Exception as e:  # solo diagnostica: non deve mai impedire la pubblicazione
+        log("  [wordpress] controllo pagina non riuscito: %s" % str(e)[:200])
 
 
 def cmd_check_wordpress(state, cfg):
