@@ -87,7 +87,7 @@ DEFAULT_CONFIG = {
     "health_warn_after_failures": 12,
     "thresholds": {"notify": 7.0, "digest_min": 5.0, "force_notify_impact": 9},
     "wordpress": {"enabled": True, "title": "Rassegna Radar", "slug": "rassegna-radar", "window_hours": 72,
-                  "max_stories": 400, "heartbeat_minutes": 30},
+                  "max_stories": 500, "heartbeat_minutes": 30},
     "deep_read": {"enabled": True, "min_score": 5.0, "max_per_run": 8, "max_chars": 3000,
                   "batch_size": 2, "fetch_timeout": 15, "budget_seconds": 150},
     "digest": {"enabled": True, "hour": 20, "max_items": 15},
@@ -1814,6 +1814,8 @@ def tiktok_pool(state, cfg, now):
     """Le notizie delle ultime ore adatte a un video, con un punteggio di 'interesse per TikTok'."""
     t = cfg["tiktok"]
     used = state.get("tiktok_used") or {}
+    tz = get_tz(cfg)
+    midnight = now.astimezone(tz).replace(hour=0, minute=0, second=0, microsecond=0)
     out = []
     for st in state.get("stories", []):
         r = st.get("rating") or {}
@@ -1828,8 +1830,8 @@ def tiktok_pool(state, cfg, now):
             continue
         if r.get("deep") is False:
             continue
-        try:
-            if now - parse_iso(st["t0"]) > dt.timedelta(hours=float(t["window_hours"])):
+        try:  # solo notizie di oggi (dalla mezzanotte, ora italiana)
+            if parse_iso(st.get("pub") or st["t0"]).astimezone(tz) < midnight:
                 continue
         except Exception:
             continue
@@ -1945,7 +1947,7 @@ def maybe_send_tiktok(cfg, state, now, notifier, rater=None, force=False):
     picks = pick_tiktok(state, cfg, now)
     if not picks:
         if force:
-            notifier.send(simple_message("Per la rubrica TikTok non c'è ancora nessuna notizia adatta nelle ultime %d ore." % int(t["window_hours"]), silent=True))
+            notifier.send(simple_message("Per la rubrica TikTok oggi (da mezzanotte) non c'è ancora nessuna notizia adatta.", silent=True))
         return False
     extras = {}
     gen = getattr(rater, "tiktok", None)
@@ -2312,10 +2314,11 @@ function sameTopic(a,b){
   if(n>=2&&n/Math.min(x.length,y.length)>=0.34)return true;}
  return false;}
 function topNews(){
- var T=(D.meta&&D.meta.top)||{},now=Date.now(),win=(T.win||24)*3600000,cnt=T.count||4,cap=T.cap||2,mins=T.min_score||4,ms=T.min_press||2;
+ var T=(D.meta&&D.meta.top)||{},d0=new Date(),day,cnt=T.count||4,cap=T.cap||2,mins=T.min_score||4,ms=T.min_press||2;
+ d0.setHours(0,0,0,0);day=d0.getTime();
  var pool=(D.rows||[]).filter(function(r){
   if(r.st==='ignored'||r.st==='own'||mins>r.sc||r.dp===false)return false;
-  if(now-Date.parse(r.p)>win)return false;
+  if(day>Date.parse(r.p))return false;
   return r.rel==='ufficiale'||r.rel==='trade'||(r.rel==='stampa'&&(r.src||[]).length>=ms);});
  pool.forEach(function(r){r._k=0.5*r.sc+0.5*r.tr;});
  pool.sort(function(a,b){return b._k-a._k;});
@@ -2327,8 +2330,8 @@ function topNews(){
  return out;}
 function renderTop(){
  var el=$('rr-top');if(!el)return;var t=topNews();
- var h='<h3>🔥 Le 4 notizie più interessanti ora</h3><div class="rr-sub">Solo notizie confermate · aggiornate alle '+hm(new Date().toISOString())+' · idee per i video TikTok</div>';
- if(!t.length){el.innerHTML=h+'<div class="rr-empty">Per ora nessuna notizia confermata e abbastanza forte.</div>';return;}
+ var h='<h3>🔥 Le 4 notizie più interessanti di oggi</h3><div class="rr-sub">Dalla mezzanotte a ora · solo notizie confermate · aggiornate alle '+hm(new Date().toISOString())+' · idee per i video TikTok</div>';
+ if(!t.length){el.innerHTML=h+'<div class="rr-empty">Da mezzanotte ancora nessuna notizia confermata e abbastanza forte.</div>';return;}
  el.innerHTML=h+'<ol>'+t.map(function(r,i){
   var first=(r.src&&r.src[0])?url(r.src[0].u):'#';
   return '<li><div class="rr-meta"><span>'+(i+1)+'. '+esc(CATL[r.cat]||'Altro')+'</span><span class="rr-ok">✅ '+esc(REL[r.rel]||r.rel)+'</span><span>'+esc(ago(r.p))+'</span></div>'
@@ -2430,8 +2433,12 @@ def press_rows(state, cfg, now, limit=None):
             row["d"] = {"b": round(d.get("base", 0), 1), "r": round(d.get("rel", 1), 2), "f": round(d.get("fresh", 1), 2),
                         "s": round(d.get("sat", 1), 2), "i": round(d.get("ita", 1), 2)}
         rows.append(row)
-    rows.sort(key=lambda x: x["p"], reverse=True)
-    return rows[: int(limit or wcfg["max_stories"])]
+    # prima le notizie utili (avvisi, riepilogo, sotto soglia) di tutto il periodo; quelle scartate come non pertinenti
+    # solo se avanza spazio, così non spingono fuori dalla pagina le notizie di ieri
+    n = int(limit or wcfg["max_stories"])
+    useful = sorted([r for r in rows if r["st"] not in ("ignored", "own")], key=lambda x: x["p"], reverse=True)[:n]
+    rest = sorted([r for r in rows if r["st"] in ("ignored", "own")], key=lambda x: x["p"], reverse=True)[: max(0, n - len(useful))]
+    return sorted(useful + rest, key=lambda x: x["p"], reverse=True)
 
 
 PRESS_TOPDIV = '<div class="rr-top" id="rr-top"></div>'
@@ -2473,14 +2480,15 @@ def wp_settings():
     return {"base": base, "user": user.strip(), "pw": pw.replace(" ", ""), "page_pw": (env("WP_PAGE_PASSWORD") or "").strip()}
 
 
-def _wp_call(w, method, path, payload=None):
-    import base64
+def _wp_call(w, method, path, payload=None, override=None):
     headers = {"Authorization": "Basic " + base64.b64encode(("%s:%s" % (w["user"], w["pw"])).encode("utf-8")).decode("ascii"),
                "Accept": "application/json"}
     data = None
     if payload is not None:
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         headers["Content-Type"] = "application/json"
+    if override:  # alcuni firewall bloccano DELETE: lo si manda come POST con l'intestazione standard di WordPress
+        headers["X-HTTP-Method-Override"] = override
     try:
         raw = http(w["base"] + "/wp-json" + path, data=data, method=method, headers=headers, timeout=40, max_bytes=8_000_000)
     except HttpError as e:
@@ -2516,7 +2524,17 @@ def _wp_cleanup_revisions(w, page_id, budget_s=20):
             for rev in revs:
                 if time.monotonic() - t0 >= budget_s:
                     break
-                _wp_call(w, "DELETE", "/wp/v2/pages/%s/revisions/%s?force=true" % (page_id, rev["id"]))
+                url = "/wp/v2/pages/%s/revisions/%s?force=true" % (page_id, rev["id"])
+                if w.get("del_override"):
+                    _wp_call(w, "POST", url, override="DELETE")
+                else:
+                    try:
+                        _wp_call(w, "DELETE", url)
+                    except WPError as e:
+                        if "403" not in str(e) and "405" not in str(e):
+                            raise
+                        _wp_call(w, "POST", url, override="DELETE")
+                        w["del_override"] = True
                 deleted += 1
     except (WPError, KeyError, TypeError) as e:
         if deleted or "404" not in str(e):
