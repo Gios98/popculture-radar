@@ -2299,9 +2299,9 @@ function head(){
 }
 function toks(t){
  var out={},stop=(D.meta&&D.meta.stop)||[],sm={};stop.forEach(function(w){sm[w]=1;});
- String(t||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').split(' ').forEach(function(w){
+ String(t||'').toLowerCase().split(/[^a-z0-9]+/).forEach(function(w){
   if(!w||sm[w])return;if(w.length>4&&w.slice(-1)==='s')w=w.slice(0,-1);
-  if(w.length>=3||/^\d+$/.test(w))out[w]=1;});
+  if(w.length>=3)out[w]=1;});
  return Object.keys(out);}
 function sameTopic(a,b){
  for(var i=0;i<a.length;i++)for(var j=0;j<b.length;j++){
