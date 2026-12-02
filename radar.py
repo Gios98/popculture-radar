@@ -2314,9 +2314,7 @@ function topNews(){
   if(r.st==='ignored'||r.st==='own'||r.sc<mins||r.dp===false)return false;
   if(now-Date.parse(r.p)>win)return false;
   return r.rel==='ufficiale'||r.rel==='trade'||(r.rel==='stampa'&&(r.src||[]).length>=ms);});
- pool.forEach(function(r){
-  var h=(now-Date.parse(r.p))/3600000;
-  r._k=(0.5*r.sc+0.5*r.tr)*(h<=3?1:h<=8?0.95:h<=16?0.85:0.7);});
+ pool.forEach(function(r){r._k=0.5*r.sc+0.5*r.tr;});
  pool.sort(function(a,b){return b._k-a._k;});
  var out=[],cats={},frs={},seen=[];
  for(var i=0;i<pool.length&&out.length<cnt;i++){
@@ -2336,7 +2334,7 @@ function renderTop(){
    +(r.w?'<p class="rr-x">💡 '+esc(r.w)+'</p>':'')
    +'<div class="rr-src">'+(r.src||[]).slice(0,3).map(function(s){return '<a href="'+esc(url(s.u))+'" target="_blank" rel="noopener noreferrer">'+esc(s.n)+'</a>';}).join('')+'</div></li>';}).join('')+'</ol>';}
 function render(){
- head();renderTop();
+ head();try{renderTop();}catch(e){$('rr-top').innerHTML='';}
  var now=Date.now(),q=S.q.trim().toLowerCase(),win=parseFloat(S.win)*3600000,min=parseFloat(S.min)||0;
  var rows=(D.rows||[]).filter(function(r){
   if(!S.sts[r.st])return false;
@@ -2438,7 +2436,8 @@ def build_press_html(state, cfg, now):
     rows = press_rows(state, cfg, now)
     ctl = state.get("control") or {}
     thr = float(ctl.get("threshold") or cfg["thresholds"]["notify"])
-    stable = json.dumps({"rows": rows, "thr": thr, "paused": bool(ctl.get("paused"))}, ensure_ascii=False, sort_keys=True)
+    stable = json.dumps({"rows": rows, "thr": thr, "paused": bool(ctl.get("paused")), "tpl": hashlib.sha1(PRESS_HTML.encode("utf-8")).hexdigest()[:8]},
+                        ensure_ascii=False, sort_keys=True)
     digest = hashlib.sha1(stable.encode("utf-8")).hexdigest()
     tk = cfg["tiktok"]
     meta = {"gen": iso(now), "last_run": state.get("last_run") or iso(now), "thr": thr, "paused": bool(ctl.get("paused")),
