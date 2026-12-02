@@ -318,7 +318,7 @@ def _error_body(e) -> str:
     text = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", text, flags=re.S | re.I)
     text = re.sub(r"<[^>]+>", " ", text)
     text = "".join(ch if ch.isprintable() else " " for ch in html.unescape(text))
-    return re.sub(r"\s+", " ", text).strip()[:200]
+    return re.sub(r"\s+", " ", text).strip()[:1200]
 
 
 def http(url, *, data=None, headers=None, method=None, timeout=25, max_bytes=6_000_000):
@@ -2256,8 +2256,9 @@ font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--
 @media (max-width:520px){#radar-rassegna{padding:12px;border-radius:0}#radar-rassegna .rr-card{grid-template-columns:44px 1fr;padding:10px}#radar-rassegna .rr-sc{font-size:16px}}
 </style>
 <h2 class="rr-t">__TITLE__</h2>
-<div class="rr-sub" id="rr-sub"></div>
-<div class="rr-top" id="rr-top"></div>
+<div class="rr-sub" id="rr-sub">Caricamento…</div>
+__ERRSCRIPT__
+__TOPDIV__
 <div class="rr-bar">
 <input type="search" id="rr-q" placeholder="Cerca (titolo, franchise, fonte)" aria-label="Cerca">
 <select id="rr-win" aria-label="Periodo"><option value="3">Ultime 3 ore</option><option value="6">Ultime 6 ore</option><option value="12">Ultime 12 ore</option><option value="24">Ultime 24 ore</option><option value="72">Ultime 72 ore</option></select>
@@ -2314,7 +2315,7 @@ function topNews(){
   if(r.st==='ignored'||r.st==='own'||r.sc<mins||r.dp===false)return false;
   if(now-Date.parse(r.p)>win)return false;
   return r.rel==='ufficiale'||r.rel==='trade'||(r.rel==='stampa'&&(r.src||[]).length>=ms);});
- pool.forEach(function(r){r._k=0.5*r.sc+0.5*r.tr;});  // nessuna penalità per l'età: conta la forza, nelle ultime 24 ore
+ pool.forEach(function(r){r._k=0.5*r.sc+0.5*r.tr;});
  pool.sort(function(a,b){return b._k-a._k;});
  var out=[],cats={},frs={},seen=[];
  for(var i=0;i<pool.length&&out.length<cnt;i++){
@@ -2323,7 +2324,7 @@ function topNews(){
   cats[r.cat]=(cats[r.cat]||0)+1;if(fr)frs[fr]=1;seen=seen.concat(sets);out.push(r);}
  return out;}
 function renderTop(){
- var el=$('rr-top'),t=topNews();
+ var el=$('rr-top');if(!el)return;var t=topNews();
  var h='<h3>🔥 Le 4 notizie più interessanti ora</h3><div class="rr-sub">Solo notizie confermate · aggiornate alle '+hm(new Date().toISOString())+' · idee per i video TikTok</div>';
  if(!t.length){el.innerHTML=h+'<div class="rr-empty">Per ora nessuna notizia confermata e abbastanza forte.</div>';return;}
  el.innerHTML=h+'<ol>'+t.map(function(r,i){
@@ -2334,7 +2335,7 @@ function renderTop(){
    +(r.w?'<p class="rr-x">💡 '+esc(r.w)+'</p>':'')
    +'<div class="rr-src">'+(r.src||[]).slice(0,3).map(function(s){return '<a href="'+esc(url(s.u))+'" target="_blank" rel="noopener noreferrer">'+esc(s.n)+'</a>';}).join('')+'</div></li>';}).join('')+'</ol>';}
 function render(){
- head();renderTop();
+ head();try{renderTop();}catch(e){var z=$('rr-top');if(z)z.innerHTML='';}
  var now=Date.now(),q=S.q.trim().toLowerCase(),win=parseFloat(S.win)*3600000,min=parseFloat(S.min)||0;
  var rows=(D.rows||[]).filter(function(r){
   if(!S.sts[r.st])return false;
@@ -2402,7 +2403,7 @@ def story_status(st, cfg, state):
     return "low"
 
 
-def press_rows(state, cfg, now):
+def press_rows(state, cfg, now, limit=None):
     wcfg = cfg["wordpress"]
     cutoff = now - dt.timedelta(hours=float(wcfg["window_hours"]))
     rows = []
@@ -2428,15 +2429,21 @@ def press_rows(state, cfg, now):
                         "s": round(d.get("sat", 1), 2), "i": round(d.get("ita", 1), 2)}
         rows.append(row)
     rows.sort(key=lambda x: x["p"], reverse=True)
-    return rows[: int(wcfg["max_stories"])]
+    return rows[: int(limit or wcfg["max_stories"])]
 
 
-def build_press_html(state, cfg, now):
+PRESS_ERR_SCRIPT = '<script data-cfasync="false" data-no-optimize="1" data-no-defer="1">window.addEventListener(\'error\',function(e){var x=document.getElementById(\'rr-sub\');if(x)x.textContent=\'Errore nella pagina: \'+(e&&e.message?e.message:\'sconosciuto\')+\' (riga \'+(e&&e.lineno)+\')\';});</script>'
+PRESS_TOPDIV = '<div class="rr-top" id="rr-top"></div>'
+
+
+def build_press_html(state, cfg, now, variant=0):
     """Costruisce la pagina della rassegna. Ritorna (html, impronta dei dati)."""
-    rows = press_rows(state, cfg, now)
+    # variant 0 = pagina completa; 1 = senza lo script di diagnosi; 2 = in più meno notizie; 3 = in più senza il riquadro Top 4
+    rows = press_rows(state, cfg, now, limit=150 if variant >= 2 else None)
     ctl = state.get("control") or {}
     thr = float(ctl.get("threshold") or cfg["thresholds"]["notify"])
-    stable = json.dumps({"rows": rows, "thr": thr, "paused": bool(ctl.get("paused"))}, ensure_ascii=False, sort_keys=True)
+    stable = json.dumps({"rows": rows, "thr": thr, "paused": bool(ctl.get("paused")), "tpl": hashlib.sha1(PRESS_HTML.encode("utf-8")).hexdigest()[:8]},
+                        ensure_ascii=False, sort_keys=True)
     digest = hashlib.sha1(stable.encode("utf-8")).hexdigest()
     tk = cfg["tiktok"]
     meta = {"gen": iso(now), "last_run": state.get("last_run") or iso(now), "thr": thr, "paused": bool(ctl.get("paused")),
@@ -2445,7 +2452,9 @@ def build_press_html(state, cfg, now):
             "stop": sorted(STOPWORDS)}
     payload = json.dumps({"meta": meta, "rows": rows}, ensure_ascii=False, separators=(",", ":"))
     payload = payload.replace("</", "<\\/").replace("<!--", "<\\!--").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
-    page = PRESS_HTML.replace("__TITLE__", html.escape(cfg["wordpress"]["title"])).replace("__DATA__", payload)
+    page = (PRESS_HTML.replace("__ERRSCRIPT__", PRESS_ERR_SCRIPT if variant == 0 else "")
+            .replace("__TOPDIV__", PRESS_TOPDIV if variant < 3 else "")
+            .replace("__TITLE__", html.escape(cfg["wordpress"]["title"])).replace("__DATA__", payload))
     return page, digest
 
 
@@ -2507,11 +2516,41 @@ def publish_wordpress(state, cfg, now, force=False):
     w = wp_settings()
     if not (w and wp.get("enabled", True)):
         return None
-    page, digest = build_press_html(state, cfg, now)
     mem = state.setdefault("wp", {})
+    page, digest = build_press_html(state, cfg, now)
     fresh_enough = mem.get("t") and (now - parse_iso(mem["t"])) < dt.timedelta(minutes=float(wp["heartbeat_minutes"]))
     if not force and mem.get("hash") == digest and fresh_enough:
         return None
+    # se il sito rifiuta la pagina completa (errore 500), si riprova con versioni più leggere: meglio una pagina ridotta che nessuna
+    start = 0
+    if int(mem.get("variant", 0)) > 0 and mem.get("vt") and (now - parse_iso(mem["vt"])) < dt.timedelta(hours=3):
+        start = int(mem["variant"])
+    last_err = None
+    for variant in range(start, 4):
+        if variant:
+            page, digest = build_press_html(state, cfg, now, variant)
+        try:
+            link = _wp_publish(state, cfg, w, page, digest, now)
+        except WPError as e:
+            if "500" not in str(e) and "critico" not in str(e).lower():
+                raise
+            last_err = e
+            log("  [wordpress] versione %d rifiutata dal sito: %s" % (variant, str(e)[:300]))
+            continue
+        if variant != int(mem.get("variant", 0)) or variant:
+            log("  [wordpress] pagina pubblicata in versione %d%s" % (variant, " (ridotta)" if variant else ""))
+        if variant == 0:
+            mem.pop("variant", None)
+            mem.pop("vt", None)
+        else:
+            mem["variant"], mem["vt"] = variant, iso(now)
+        return link
+    raise last_err
+
+
+def _wp_publish(state, cfg, w, page, digest, now):
+    wp = cfg["wordpress"]
+    mem = state.setdefault("wp", {})
     body = {"title": wp["title"], "content": "<!-- wp:html -->\n" + page + "\n<!-- /wp:html -->", "status": "publish",
             "comment_status": "closed", "ping_status": "closed"}
     if w["page_pw"]:
