@@ -1839,20 +1839,43 @@ def tiktok_pool(state, cfg, now):
     return out
 
 
+def _tiktok_sets(st):
+    """Gruppi di parole della notizia: titolo italiano, titolo originale e titoli delle fonti (i nomi propri tornano ovunque)."""
+    r = st.get("rating") or {}
+    texts = [r.get("headline_it") or "", st.get("title") or ""] + [x.get("title") or "" for x in st.get("sources", [])]
+    return [ts for ts in (title_tokens(x) for x in texts) if ts]
+
+
+def _tiktok_same(a, b):
+    """Stesso fatto o stesso protagonista (es. due notizie su Michael Caine): bastano 2 parole in comune su titoli brevi."""
+    for x in a:
+        for y in b:
+            shared = len(x & y)
+            if shared >= 2 and shared / min(len(x), len(y)) >= 0.34:
+                return True
+    return False
+
+
 def pick_tiktok(state, cfg, now):
     t = cfg["tiktok"]
     picks, cats, franchises, toks = [], {}, set(), []
+    used = state.get("tiktok_used") or {}
+    old = [_tiktok_sets(s) for s in state.get("stories", []) if s["id"] in used]  # già proposte nei giorni scorsi
     for rank, st in tiktok_pool(state, cfg, now):
         r = st["rating"]
         cat = r.get("category", "altro")
         fr = norm_text(r.get("franchise", "")).strip()
         ht = title_tokens(r.get("headline_it") or st["title"])
+        sets = _tiktok_sets(st)
         if cats.get(cat, 0) >= int(t["max_per_category"]) or (fr and fr in franchises) or any(same_headline(ht, o) for o in toks):
+            continue
+        if any(_tiktok_same(sets, o) for o in old):
             continue
         cats[cat] = cats.get(cat, 0) + 1
         if fr:
             franchises.add(fr)
         toks.append(ht)
+        old.append(sets)  # dentro la stessa rubrica: niente due notizie sullo stesso protagonista
         picks.append({"id": st["id"], "rank": round(rank, 2), "score": st["score"], "category": cat,
                       "reliability": r.get("reliability", "stampa"), "headline": r.get("headline_it") or st["title"],
                       "summary": r.get("summary_it") or "", "why": r.get("why") or "", "angle": r.get("angle") or "",
@@ -2220,11 +2243,21 @@ font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--
 #radar-rassegna details{margin-top:6px;font-size:13px;color:var(--mute)}
 #radar-rassegna summary{cursor:pointer}
 #radar-rassegna .rr-tag{display:inline-block;padding:1px 7px;border-radius:6px;background:var(--chip);font-size:11px;color:var(--ink)}
+#radar-rassegna .rr-top{background:var(--card);border:2px solid var(--acc);border-radius:12px;padding:12px 14px;margin-bottom:16px}
+#radar-rassegna .rr-top h3{margin:0 0 2px;font-size:18px;color:var(--ink);border:0;padding:0}
+#radar-rassegna .rr-top .rr-sub{margin-bottom:8px}
+#radar-rassegna .rr-top ol{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px}
+#radar-rassegna .rr-top li{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+#radar-rassegna .rr-top .rr-meta{margin-bottom:4px}
+#radar-rassegna .rr-top .rr-h{font-size:15px}
+#radar-rassegna .rr-top .rr-s{font-size:14px;margin:0 0 4px}
+#radar-rassegna .rr-ok{color:#1a8a3c;font-weight:600}
 #radar-rassegna .rr-empty{padding:30px;text-align:center;color:var(--mute)}
 @media (max-width:520px){#radar-rassegna{padding:12px;border-radius:0}#radar-rassegna .rr-card{grid-template-columns:44px 1fr;padding:10px}#radar-rassegna .rr-sc{font-size:16px}}
 </style>
 <h2 class="rr-t">__TITLE__</h2>
 <div class="rr-sub" id="rr-sub"></div>
+<div class="rr-top" id="rr-top"></div>
 <div class="rr-bar">
 <input type="search" id="rr-q" placeholder="Cerca (titolo, franchise, fonte)" aria-label="Cerca">
 <select id="rr-win" aria-label="Periodo"><option value="3">Ultime 3 ore</option><option value="6">Ultime 6 ore</option><option value="12">Ultime 12 ore</option><option value="24">Ultime 24 ore</option><option value="72">Ultime 72 ore</option></select>
@@ -2264,8 +2297,46 @@ function head(){
  if(m.paused)bits.push('⏸ IN PAUSA');
  $('rr-sub').textContent=bits.join(' · ');
 }
+function toks(t){
+ var out={},stop=(D.meta&&D.meta.stop)||[],sm={};stop.forEach(function(w){sm[w]=1;});
+ String(t||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').split(' ').forEach(function(w){
+  if(!w||sm[w])return;if(w.length>4&&w.slice(-1)==='s')w=w.slice(0,-1);
+  if(w.length>=3||/^\d+$/.test(w))out[w]=1;});
+ return Object.keys(out);}
+function sameTopic(a,b){
+ for(var i=0;i<a.length;i++)for(var j=0;j<b.length;j++){
+  var x=a[i],y=b[j],n=0;x.forEach(function(w){if(y.indexOf(w)>=0)n++;});
+  if(n>=2&&n/Math.min(x.length,y.length)>=0.34)return true;}
+ return false;}
+function topNews(){
+ var T=(D.meta&&D.meta.top)||{},now=Date.now(),win=(T.win||24)*3600000,cnt=T.count||4,cap=T.cap||2,mins=T.min_score||4,ms=T.min_press||2;
+ var pool=(D.rows||[]).filter(function(r){
+  if(r.st==='ignored'||r.st==='own'||r.sc<mins||r.dp===false)return false;
+  if(now-Date.parse(r.p)>win)return false;
+  return r.rel==='ufficiale'||r.rel==='trade'||(r.rel==='stampa'&&(r.src||[]).length>=ms);});
+ pool.forEach(function(r){
+  var h=(now-Date.parse(r.p))/3600000;
+  r._k=(0.5*r.sc+0.5*r.tr)*(h<=3?1:h<=8?0.95:h<=16?0.85:0.7);});
+ pool.sort(function(a,b){return b._k-a._k;});
+ var out=[],cats={},frs={},seen=[];
+ for(var i=0;i<pool.length&&out.length<cnt;i++){
+  var r=pool[i],fr=(r.f||'').toLowerCase().trim(),sets=[toks(r.h),toks(r.ot)].filter(function(x){return x.length;});
+  if((cats[r.cat]||0)>=cap||(fr&&frs[fr])||sameTopic(sets,seen))continue;
+  cats[r.cat]=(cats[r.cat]||0)+1;if(fr)frs[fr]=1;seen=seen.concat(sets);out.push(r);}
+ return out;}
+function renderTop(){
+ var el=$('rr-top'),t=topNews();
+ var h='<h3>🔥 Le 4 notizie più interessanti ora</h3><div class="rr-sub">Solo notizie confermate · aggiornate alle '+hm(new Date().toISOString())+' · idee per i video TikTok</div>';
+ if(!t.length){el.innerHTML=h+'<div class="rr-empty">Per ora nessuna notizia confermata e abbastanza forte.</div>';return;}
+ el.innerHTML=h+'<ol>'+t.map(function(r,i){
+  var first=(r.src&&r.src[0])?url(r.src[0].u):'#';
+  return '<li><div class="rr-meta"><span>'+(i+1)+'. '+esc(CATL[r.cat]||'Altro')+'</span><span class="rr-ok">✅ '+esc(REL[r.rel]||r.rel)+'</span><span>'+esc(ago(r.p))+'</span></div>'
+   +'<p class="rr-h"><a href="'+esc(first)+'" target="_blank" rel="noopener noreferrer">'+esc(r.h)+'</a></p>'
+   +(r.s?'<p class="rr-s">'+esc(r.s)+'</p>':'')
+   +(r.w?'<p class="rr-x">💡 '+esc(r.w)+'</p>':'')
+   +'<div class="rr-src">'+(r.src||[]).slice(0,3).map(function(s){return '<a href="'+esc(url(s.u))+'" target="_blank" rel="noopener noreferrer">'+esc(s.n)+'</a>';}).join('')+'</div></li>';}).join('')+'</ol>';}
 function render(){
- head();
+ head();renderTop();
  var now=Date.now(),q=S.q.trim().toLowerCase(),win=parseFloat(S.win)*3600000,min=parseFloat(S.min)||0;
  var rows=(D.rows||[]).filter(function(r){
   if(!S.sts[r.st])return false;
@@ -2369,7 +2440,11 @@ def build_press_html(state, cfg, now):
     thr = float(ctl.get("threshold") or cfg["thresholds"]["notify"])
     stable = json.dumps({"rows": rows, "thr": thr, "paused": bool(ctl.get("paused"))}, ensure_ascii=False, sort_keys=True)
     digest = hashlib.sha1(stable.encode("utf-8")).hexdigest()
-    meta = {"gen": iso(now), "last_run": state.get("last_run") or iso(now), "thr": thr, "paused": bool(ctl.get("paused"))}
+    tk = cfg["tiktok"]
+    meta = {"gen": iso(now), "last_run": state.get("last_run") or iso(now), "thr": thr, "paused": bool(ctl.get("paused")),
+            "top": {"count": int(tk["count"]), "cap": int(tk["max_per_category"]), "win": float(tk["window_hours"]),
+                    "min_score": float(tk["min_score"]), "min_press": int(tk.get("min_sources_press", 2))},
+            "stop": sorted(STOPWORDS)}
     payload = json.dumps({"meta": meta, "rows": rows}, ensure_ascii=False, separators=(",", ":"))
     payload = payload.replace("</", "<\\/").replace("<!--", "<\\!--").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
     page = PRESS_HTML.replace("__TITLE__", html.escape(cfg["wordpress"]["title"])).replace("__DATA__", payload)
