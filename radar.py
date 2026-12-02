@@ -2282,6 +2282,7 @@ var STS=[['alert','🔥 Avvisi'],['digest','🗞 Riepilogo'],['low','Sotto sogli
 var CATL={film:'Film',serie_tv:'Serie TV',videogiochi:'Videogiochi',fumetti:'Fumetti',manga:'Manga',anime:'Anime',altro:'Altro'};
 var STL={alert:'Avviso',digest:'Riepilogo serale',low:'Sotto soglia',ignored:'Scartata',own:'Già pubblicata da noi'};
 var REL={ufficiale:'Ufficiale',trade:'Trade',stampa:'Stampa',rumor:'Rumor',opinione:'Opinione'};
+var TD=0;
 var S={q:'',cat:'all',win:'24',sort:'score',min:'0',sts:{alert:1,digest:1,low:1,ignored:0,own:0}};
 try{var sv=JSON.parse(localStorage.getItem('radar-prefs')||'{}');for(var k in sv){S[k]=sv[k];}}catch(e){}
 function $(i){return document.getElementById(i);}
@@ -2315,10 +2316,10 @@ function sameTopic(a,b){
  return false;}
 function topNews(){
  var T=(D.meta&&D.meta.top)||{},d0=new Date(),day,cnt=T.count||4,cap=T.cap||2,mins=T.min_score||4,ms=T.min_press||2;
- d0.setHours(0,0,0,0);day=d0.getTime();
+ d0.setHours(0,0,0,0);d0.setDate(d0.getDate()-TD);day=d0.getTime();var d1=new Date(d0.getTime());d1.setDate(d1.getDate()+1);var end=d1.getTime();
  var pool=(D.rows||[]).filter(function(r){
   if(r.st==='ignored'||r.st==='own'||mins>r.sc||r.dp===false)return false;
-  if(day>Date.parse(r.p))return false;
+  var tp=Date.parse(r.p);if(day>tp||tp>=end)return false;
   return r.rel==='ufficiale'||r.rel==='trade'||(r.rel==='stampa'&&(r.src||[]).length>=ms);});
  pool.forEach(function(r){r._k=0.5*r.sc+0.5*r.tr;});
  pool.sort(function(a,b){return b._k-a._k;});
@@ -2330,8 +2331,13 @@ function topNews(){
  return out;}
 function renderTop(){
  var el=$('rr-top');if(!el)return;var t=topNews();
- var h='<h3>🔥 Le 4 notizie più interessanti di oggi</h3><div class="rr-sub">Dalla mezzanotte a ora · solo notizie confermate · aggiornate alle '+hm(new Date().toISOString())+' · idee per i video TikTok</div>';
- if(!t.length){el.innerHTML=h+'<div class="rr-empty">Da mezzanotte ancora nessuna notizia confermata e abbastanza forte.</div>';return;}
+ var names=['di oggi','di ieri','di 2 giorni fa'],d=new Date();d.setDate(d.getDate()-TD);
+ var dd=('0'+d.getDate()).slice(-2)+'/'+('0'+(d.getMonth()+1)).slice(-2);
+ var btn=['Oggi','Ieri','2 giorni fa'].map(function(n,k){return '<button type="button" class="rr-chip" data-td="'+k+'" aria-pressed="'+(k===TD)+'">'+n+'</button>';}).join('');
+ var h='<h3>🔥 Le 4 notizie più interessanti '+names[TD]+'</h3><div class="rr-chips">'+btn+'</div><div class="rr-sub">'
+  +(TD?'Giornata intera del '+dd+' (00:00 - 23:59)':'Dalla mezzanotte a ora · aggiornate alle '+hm(new Date().toISOString()))
+  +' · solo notizie confermate · idee per i video TikTok</div>';
+ if(!t.length){el.innerHTML=h+'<div class="rr-empty">'+(TD?'Nessuna notizia confermata e abbastanza forte in quel giorno.':'Da mezzanotte ancora nessuna notizia confermata e abbastanza forte.')+'</div>';return;}
  el.innerHTML=h+'<ol>'+t.map(function(r,i){
   var first=(r.src&&r.src[0])?url(r.src[0].u):'#';
   return '<li><div class="rr-meta"><span>'+(i+1)+'. '+esc(CATL[r.cat]||'Altro')+'</span><span class="rr-ok">✅ '+esc(REL[r.rel]||r.rel)+'</span><span>'+esc(ago(r.p))+'</span></div>'
@@ -2379,6 +2385,7 @@ $('rr-sort').addEventListener('change',function(){S.sort=this.value;save();rende
 $('rr-min').addEventListener('change',function(){S.min=this.value;save();render();});
 $('radar-rassegna').addEventListener('click',function(e){
  var b=e.target.closest?e.target.closest('button.rr-chip'):null;if(!b)return;
+ if(b.getAttribute('data-td')!==null){TD=parseInt(b.getAttribute('data-td'),10)||0;renderTop();return;}
  if(b.getAttribute('data-cat')){S.cat=b.getAttribute('data-cat');}
  else if(b.getAttribute('data-st')){var k=b.getAttribute('data-st');S.sts[k]=S.sts[k]?0:1;}
  save();chips();render();});
