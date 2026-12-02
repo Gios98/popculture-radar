@@ -2257,7 +2257,6 @@ font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--
 </style>
 <h2 class="rr-t">__TITLE__</h2>
 <div class="rr-sub" id="rr-sub">Caricamento…</div>
-__ERRSCRIPT__
 __TOPDIV__
 <div class="rr-bar">
 <input type="search" id="rr-q" placeholder="Cerca (titolo, franchise, fonte)" aria-label="Cerca">
@@ -2432,14 +2431,13 @@ def press_rows(state, cfg, now, limit=None):
     return rows[: int(limit or wcfg["max_stories"])]
 
 
-PRESS_ERR_SCRIPT = '<script data-cfasync="false" data-no-optimize="1" data-no-defer="1">window.addEventListener(\'error\',function(e){var x=document.getElementById(\'rr-sub\');if(x)x.textContent=\'Errore nella pagina: \'+(e&&e.message?e.message:\'sconosciuto\')+\' (riga \'+(e&&e.lineno)+\')\';});</script>'
 PRESS_TOPDIV = '<div class="rr-top" id="rr-top"></div>'
 
 
 def build_press_html(state, cfg, now, variant=0):
     """Costruisce la pagina della rassegna. Ritorna (html, impronta dei dati)."""
-    # variant 0 = pagina completa; 1 = senza lo script di diagnosi; 2 = in più meno notizie; 3 = in più senza il riquadro Top 4
-    rows = press_rows(state, cfg, now, limit=150 if variant >= 2 else None)
+    # variant 0 = pagina completa; 1 = meno notizie (150); 2 = in più senza il riquadro Top 4
+    rows = press_rows(state, cfg, now, limit=150 if variant >= 1 else None)
     ctl = state.get("control") or {}
     thr = float(ctl.get("threshold") or cfg["thresholds"]["notify"])
     stable = json.dumps({"rows": rows, "thr": thr, "paused": bool(ctl.get("paused")), "tpl": hashlib.sha1(PRESS_HTML.encode("utf-8")).hexdigest()[:8]},
@@ -2452,8 +2450,7 @@ def build_press_html(state, cfg, now, variant=0):
             "stop": sorted(STOPWORDS)}
     payload = json.dumps({"meta": meta, "rows": rows}, ensure_ascii=False, separators=(",", ":"))
     payload = payload.replace("</", "<\\/").replace("<!--", "<\\!--").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
-    page = (PRESS_HTML.replace("__ERRSCRIPT__", PRESS_ERR_SCRIPT if variant == 0 else "")
-            .replace("__TOPDIV__", PRESS_TOPDIV if variant < 3 else "")
+    page = (PRESS_HTML.replace("__TOPDIV__", PRESS_TOPDIV if variant < 2 else "")
             .replace("__TITLE__", html.escape(cfg["wordpress"]["title"])).replace("__DATA__", payload))
     return page, digest
 
@@ -2523,10 +2520,10 @@ def publish_wordpress(state, cfg, now, force=False):
         return None
     # se il sito rifiuta la pagina completa (errore 500), si riprova con versioni più leggere: meglio una pagina ridotta che nessuna
     start = 0
-    if int(mem.get("variant", 0)) > 0 and mem.get("vt") and (now - parse_iso(mem["vt"])) < dt.timedelta(hours=3):
-        start = int(mem["variant"])
+    if int(mem.get("pv", 0)) > 0 and mem.get("vt") and (now - parse_iso(mem["vt"])) < dt.timedelta(hours=3):
+        start = int(mem["pv"])
     last_err = None
-    for variant in range(start, 4):
+    for variant in range(start, 3):
         if variant:
             page, digest = build_press_html(state, cfg, now, variant)
         try:
@@ -2537,13 +2534,13 @@ def publish_wordpress(state, cfg, now, force=False):
             last_err = e
             log("  [wordpress] versione %d rifiutata dal sito: %s" % (variant, str(e)[:300]))
             continue
-        if variant != int(mem.get("variant", 0)) or variant:
+        if variant:
             log("  [wordpress] pagina pubblicata in versione %d%s" % (variant, " (ridotta)" if variant else ""))
         if variant == 0:
-            mem.pop("variant", None)
+            mem.pop("pv", None)
             mem.pop("vt", None)
         else:
-            mem["variant"], mem["vt"] = variant, iso(now)
+            mem["pv"], mem["vt"] = variant, iso(now)
         return link
     raise last_err
 
