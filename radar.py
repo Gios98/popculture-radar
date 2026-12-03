@@ -87,7 +87,7 @@ DEFAULT_CONFIG = {
     "health_warn_after_failures": 12,
     "thresholds": {"notify": 7.0, "digest_min": 5.0, "force_notify_impact": 9},
     "wordpress": {"enabled": True, "title": "Rassegna Radar", "slug": "rassegna-radar", "window_hours": 72,
-                  "max_stories": 500, "heartbeat_minutes": 30},
+                  "max_stories": 750, "heartbeat_minutes": 30},
     "deep_read": {"enabled": True, "min_score": 5.0, "max_per_run": 8, "max_chars": 3000,
                   "batch_size": 2, "fetch_timeout": 15, "budget_seconds": 150},
     "digest": {"enabled": True, "hour": 20, "max_items": 15},
@@ -1810,12 +1810,24 @@ TIKTOK_INTRO = (
 )
 
 
-def tiktok_pool(state, cfg, now):
-    """Le notizie delle ultime ore adatte a un video, con un punteggio di 'interesse per TikTok'."""
-    t = cfg["tiktok"]
-    used = state.get("tiktok_used") or {}
+def _day_bounds(cfg, now, offset=0):
+    """Inizio e fine (esclusa) della giornata italiana: offset 0 = oggi (fino a ora), 1 = ieri, 2 = due giorni fa."""
     tz = get_tz(cfg)
-    midnight = now.astimezone(tz).replace(hour=0, minute=0, second=0, microsecond=0)
+    start = now.astimezone(tz).replace(hour=0, minute=0, second=0, microsecond=0) - dt.timedelta(days=offset)
+    end = start + dt.timedelta(days=1)
+    return start, end
+
+
+def _story_time(st, tz):
+    return parse_iso(st.get("pub") or st["t0"]).astimezone(tz)
+
+
+def tiktok_pool(state, cfg, now, offset=0, skip_used=True):
+    """Le notizie certe di una giornata, ordinate per 'interesse' (punteggio e traffico)."""
+    t = cfg["tiktok"]
+    used = (state.get("tiktok_used") or {}) if skip_used else {}
+    tz = get_tz(cfg)
+    start, end = _day_bounds(cfg, now, offset)
     out = []
     for st in state.get("stories", []):
         r = st.get("rating") or {}
@@ -1830,8 +1842,8 @@ def tiktok_pool(state, cfg, now):
             continue
         if r.get("deep") is False:
             continue
-        try:  # solo notizie di oggi (dalla mezzanotte, ora italiana)
-            if parse_iso(st.get("pub") or st["t0"]).astimezone(tz) < midnight:
+        try:
+            if not (start <= _story_time(st, tz) < end):
                 continue
         except Exception:
             continue
@@ -1843,15 +1855,36 @@ def tiktok_pool(state, cfg, now):
     return out
 
 
+_NAME_RE = re.compile(r"[A-ZÀ-Ý][\w'’\-]*(?:\s+[A-ZÀ-Ý][\w'’\-]*)+")
+
+
+def _names(st):
+    """Nomi propri del titolo italiano (scritto con le maiuscole solo dove servono): 'Michael Caine', 'One Piece'."""
+    r = st.get("rating") or {}
+    out = set()
+    for m in _NAME_RE.finditer(r.get("headline_it") or ""):
+        words = [w.lower().strip("'’-") for w in m.group().split()]
+        for a, b in zip(words, words[1:]):
+            if a not in STOPWORDS and b not in STOPWORDS and len(a) > 1 and len(b) > 1:
+                out.add(a + " " + b)
+    return out
+
+
 def _tiktok_sets(st):
-    """Gruppi di parole della notizia: titolo italiano, titolo originale e titoli delle fonti (i nomi propri tornano ovunque)."""
+    """Gruppi di parole della notizia: titolo italiano, titolo originale e titoli delle fonti, più i nomi propri."""
     r = st.get("rating") or {}
     texts = [r.get("headline_it") or "", st.get("title") or ""] + [x.get("title") or "" for x in st.get("sources", [])]
-    return [ts for ts in (title_tokens(x) for x in texts) if ts]
+    sets = [ts for ts in (title_tokens(x) for x in texts) if ts]
+    return {"sets": sets, "names": _names(st)}
 
 
 def _tiktok_same(a, b):
-    """Stesso fatto o stesso protagonista (es. due notizie su Michael Caine): bastano 2 parole in comune su titoli brevi."""
+    """Stesso fatto o stesso protagonista: un nome proprio in comune (es. 'Michael Caine'),
+    oppure almeno 2 parole in comune su titoli brevi."""
+    if isinstance(a, dict):
+        if a["names"] & b["names"]:
+            return True
+        a, b = a["sets"], b["sets"]
     for x in a:
         for y in b:
             shared = len(x & y)
@@ -1860,24 +1893,26 @@ def _tiktok_same(a, b):
     return False
 
 
-def pick_tiktok(state, cfg, now):
+def top_of_day(state, cfg, now, offset=0, for_tiktok=False):
+    """Le migliori notizie di una giornata (dalle 00:00 alle 23:59, ora italiana).
+    Esclude gli argomenti già usciti nei 2 giorni prima (es. il giorno dopo, altre notizie su Michael Caine)."""
     t = cfg["tiktok"]
+    tz = get_tz(cfg)
+    start, _ = _day_bounds(cfg, now, offset)
     picks, cats, franchises, toks = [], {}, set(), []
     used = state.get("tiktok_used") or {}
-    old = [_tiktok_sets(s) for s in state.get("stories", []) if s["id"] in used]  # già proposte nei giorni scorsi
-    # argomenti già usciti nei 2 giorni prima di oggi: non sono "notizie del giorno" (es. un'altra notizia su Michael Caine)
-    tz = get_tz(cfg)
-    midnight = now.astimezone(tz).replace(hour=0, minute=0, second=0, microsecond=0)
+    old = [_tiktok_sets(s) for s in state.get("stories", []) if s["id"] in used] if for_tiktok else []
+    prior_min = float(t.get("prior_min_score", 5.0))
     for s in state.get("stories", []):
-        if s.get("ignored") or s.get("own") or not s.get("rating") or s.get("score", 0) < float(t["min_score"]):
+        if s.get("ignored") or s.get("own") or not s.get("rating") or s.get("score", 0) < prior_min:
             continue
         try:
-            p = parse_iso(s.get("pub") or s["t0"]).astimezone(tz)
+            p = _story_time(s, tz)
         except Exception:
             continue
-        if midnight - dt.timedelta(hours=48) <= p < midnight:
+        if start - dt.timedelta(hours=48) <= p < start:
             old.append(_tiktok_sets(s))
-    for rank, st in tiktok_pool(state, cfg, now):
+    for rank, st in tiktok_pool(state, cfg, now, offset, skip_used=for_tiktok):
         r = st["rating"]
         cat = r.get("category", "altro")
         fr = norm_text(r.get("franchise", "")).strip()
@@ -1891,7 +1926,7 @@ def pick_tiktok(state, cfg, now):
         if fr:
             franchises.add(fr)
         toks.append(ht)
-        old.append(sets)  # dentro la stessa rubrica: niente due notizie sullo stesso protagonista
+        old.append(sets)  # dentro la stessa giornata: niente due notizie sullo stesso protagonista
         picks.append({"id": st["id"], "rank": round(rank, 2), "score": st["score"], "category": cat,
                       "reliability": r.get("reliability", "stampa"), "headline": r.get("headline_it") or st["title"],
                       "summary": r.get("summary_it") or "", "why": r.get("why") or "", "angle": r.get("angle") or "",
@@ -1899,6 +1934,10 @@ def pick_tiktok(state, cfg, now):
         if len(picks) >= int(t["count"]):
             break
     return picks
+
+
+def pick_tiktok(state, cfg, now):
+    return top_of_day(state, cfg, now, 0, for_tiktok=True)
 
 
 def build_tiktok_messages(picks, extras, local_dt):
@@ -2315,43 +2354,17 @@ function head(){
  if(m.paused)bits.push('⏸ IN PAUSA');
  $('rr-sub').textContent=bits.join(' · ');
 }
-function toks(t){
- var out={},stop=(D.meta&&D.meta.stop)||[],sm={};stop.forEach(function(w){sm[w]=1;});
- String(t||'').toLowerCase().split(/[^a-z0-9]+/).forEach(function(w){
-  if(!w||sm[w])return;if(w.length>4&&w.slice(-1)==='s')w=w.slice(0,-1);
-  if(w.length>=3)out[w]=1;});
- return Object.keys(out);}
-function sameTopic(a,b){
- for(var i=0;a.length>i;i++)for(var j=0;b.length>j;j++){
-  var x=a[i],y=b[j],n=0;x.forEach(function(w){if(y.indexOf(w)>=0)n++;});
-  if(n>=2&&n/Math.min(x.length,y.length)>=0.34)return true;}
- return false;}
 function topNews(){
- var T=(D.meta&&D.meta.top)||{},d0=new Date(),day,cnt=T.count||4,cap=T.cap||2,mins=T.min_score||4,ms=T.min_press||2;
- d0.setHours(0,0,0,0);d0.setDate(d0.getDate()-TD);day=d0.getTime();var d1=new Date(d0.getTime());d1.setDate(d1.getDate()+1);var end=d1.getTime();
- var pool=(D.rows||[]).filter(function(r){
-  if(r.st==='ignored'||r.st==='own'||mins>r.sc||r.dp===false)return false;
-  var tp=Date.parse(r.p);if(day>tp||tp>=end)return false;
-  return r.rel==='ufficiale'||r.rel==='trade'||(r.rel==='stampa'&&(r.src||[]).length>=ms);});
- pool.forEach(function(r){r._k=0.5*r.sc+0.5*r.tr;});
- pool.sort(function(a,b){return b._k-a._k;});
- var out=[],cats={},frs={},seen=[];
- (D.rows||[]).forEach(function(r){
-  var tp=Date.parse(r.p);
-  if(r.st==='ignored'||r.st==='own'||mins>r.sc||day>tp+172800000||tp>=day)return;
-  seen=seen.concat([toks(r.h),toks(r.ot)].filter(function(x){return x.length;}));});
- for(var i=0;pool.length>i&&cnt>out.length;i++){
-  var r=pool[i],fr=(r.f||'').toLowerCase().trim(),sets=[toks(r.h),toks(r.ot)].filter(function(x){return x.length;});
-  if((cats[r.cat]||0)>=cap||(fr&&frs[fr])||sameTopic(sets,seen))continue;
-  cats[r.cat]=(cats[r.cat]||0)+1;if(fr)frs[fr]=1;seen=seen.concat(sets);out.push(r);}
- return out;}
+ var T=(D.meta&&D.meta.top)||{},ids=((T.days||[])[TD])||[],by={};
+ (D.rows||[]).forEach(function(r){by[r.id]=r;});
+ return ids.map(function(i){return by[i];}).filter(function(r){return !!r;});}
 function renderTop(){
  var el=$('rr-top');if(!el)return;var t=topNews();
  var names=['di oggi','di ieri','di 2 giorni fa'],d=new Date();d.setDate(d.getDate()-TD);
  var dd=('0'+d.getDate()).slice(-2)+'/'+('0'+(d.getMonth()+1)).slice(-2);
  var btn=['Oggi','Ieri','2 giorni fa'].map(function(n,k){return '<button type="button" class="rr-chip" data-td="'+k+'" aria-pressed="'+(k===TD)+'">'+n+'</button>';}).join('');
  var h='<h3>🔥 Le 4 notizie più interessanti '+names[TD]+'</h3><div class="rr-chips">'+btn+'</div><div class="rr-sub">'
-  +(TD?'Giornata intera del '+dd+' (00:00 - 23:59)':'Dalla mezzanotte a ora · aggiornate alle '+hm(new Date().toISOString()))
+  +(TD?'Giornata intera del '+dd+' (00:00 - 23:59)':'Dalla mezzanotte a ora · scelte dal Radar alle '+hm(D.meta.gen))
   +' · solo notizie confermate · idee per i video TikTok</div>';
  if(!t.length){el.innerHTML=h+'<div class="rr-empty">'+(TD?'Nessuna notizia confermata e abbastanza forte in quel giorno.':'Da mezzanotte ancora nessuna notizia confermata e abbastanza forte.')+'</div>';return;}
  el.innerHTML=h+'<ol>'+t.map(function(r,i){
@@ -2431,7 +2444,7 @@ def story_status(st, cfg, state):
     return "low"
 
 
-def press_rows(state, cfg, now, limit=None):
+def press_rows(state, cfg, now, limit=None, must=()):
     wcfg = cfg["wordpress"]
     cutoff = now - dt.timedelta(hours=float(wcfg["window_hours"]))
     rows = []
@@ -2458,10 +2471,20 @@ def press_rows(state, cfg, now, limit=None):
         rows.append(row)
     # prima le notizie utili (avvisi, riepilogo, sotto soglia) di tutto il periodo; quelle scartate come non pertinenti
     # solo se avanza spazio, così non spingono fuori dalla pagina le notizie di ieri
+    # ordine di precedenza: le notizie della Top 4, poi avvisi e riepilogo di tutto il periodo,
+    # poi quelle sotto soglia e infine quelle scartate, sempre dalle più recenti
     n = int(limit or wcfg["max_stories"])
-    useful = sorted([r for r in rows if r["st"] not in ("ignored", "own")], key=lambda x: x["p"], reverse=True)[:n]
-    rest = sorted([r for r in rows if r["st"] in ("ignored", "own")], key=lambda x: x["p"], reverse=True)[: max(0, n - len(useful))]
-    return sorted(useful + rest, key=lambda x: x["p"], reverse=True)
+    must = set(must)
+    tier = lambda r: 0 if r["id"] in must else 1 if r["st"] in ("alert", "digest") else 2 if r["st"] == "low" else 3
+    rows.sort(key=lambda x: x["p"], reverse=True)
+    rows.sort(key=tier)
+    rows = rows[:n]
+    for r in rows:  # pagina più leggera: i dettagli completi servono solo per le notizie importanti
+        if r["id"] in must or r["st"] in ("alert", "digest"):
+            continue
+        for k in (("a", "d") if r["st"] == "low" else ("a", "d", "w", "s")):
+            r.pop(k, None)
+    return sorted(rows, key=lambda x: x["p"], reverse=True)
 
 
 PRESS_TOPDIV = '<div class="rr-top" id="rr-top"></div>'
@@ -2470,17 +2493,17 @@ PRESS_TOPDIV = '<div class="rr-top" id="rr-top"></div>'
 def build_press_html(state, cfg, now, variant=0):
     """Costruisce la pagina della rassegna. Ritorna (html, impronta dei dati)."""
     # variant 0 = pagina completa; 1 = 150 notizie; 2 = in più senza Top 4; 3 = 30 notizie; 4 = pagina vuota (solo per capire se il sito accetta qualcosa)
-    rows = press_rows(state, cfg, now, limit={0: None, 1: 150, 2: 150, 3: 30}.get(variant, 0)) if variant < 4 else []
+    days = [[p["id"] for p in top_of_day(state, cfg, now, k)] for k in range(3)] if variant < 2 else [[], [], []]
+    rows = (press_rows(state, cfg, now, limit={0: None, 1: 150, 2: 150, 3: 30}.get(variant, 0), must=[i for d in days for i in d])
+            if variant < 4 else [])
     ctl = state.get("control") or {}
     thr = float(ctl.get("threshold") or cfg["thresholds"]["notify"])
-    stable = json.dumps({"rows": rows, "thr": thr, "paused": bool(ctl.get("paused")), "tpl": hashlib.sha1(PRESS_HTML.encode("utf-8")).hexdigest()[:8]},
+    stable = json.dumps({"rows": rows, "days": days, "thr": thr, "paused": bool(ctl.get("paused")), "tpl": hashlib.sha1(PRESS_HTML.encode("utf-8")).hexdigest()[:8]},
                         ensure_ascii=False, sort_keys=True)
     digest = hashlib.sha1(stable.encode("utf-8")).hexdigest()
     tk = cfg["tiktok"]
     meta = {"gen": iso(now), "last_run": state.get("last_run") or iso(now), "thr": thr, "paused": bool(ctl.get("paused")),
-            "top": {"count": int(tk["count"]), "cap": int(tk["max_per_category"]), "win": float(tk["window_hours"]),
-                    "min_score": float(tk["min_score"]), "min_press": int(tk.get("min_sources_press", 2))},
-            "stop": sorted(STOPWORDS)}
+            "top": {"count": int(tk["count"]), "days": days}}
     raw = json.dumps({"meta": meta, "rows": rows}, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     # in base64: niente link, "&", "<" o emoji nel testo salvato, quindi nulla che i filtri di WordPress possano alterare
     payload = "\n".join(textwrap.wrap(base64.b64encode(raw).decode("ascii"), 200))
