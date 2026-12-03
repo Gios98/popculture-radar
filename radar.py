@@ -1865,6 +1865,18 @@ def pick_tiktok(state, cfg, now):
     picks, cats, franchises, toks = [], {}, set(), []
     used = state.get("tiktok_used") or {}
     old = [_tiktok_sets(s) for s in state.get("stories", []) if s["id"] in used]  # già proposte nei giorni scorsi
+    # argomenti già usciti nei 2 giorni prima di oggi: non sono "notizie del giorno" (es. un'altra notizia su Michael Caine)
+    tz = get_tz(cfg)
+    midnight = now.astimezone(tz).replace(hour=0, minute=0, second=0, microsecond=0)
+    for s in state.get("stories", []):
+        if s.get("ignored") or s.get("own") or not s.get("rating") or s.get("score", 0) < float(t["min_score"]):
+            continue
+        try:
+            p = parse_iso(s.get("pub") or s["t0"]).astimezone(tz)
+        except Exception:
+            continue
+        if midnight - dt.timedelta(hours=48) <= p < midnight:
+            old.append(_tiktok_sets(s))
     for rank, st in tiktok_pool(state, cfg, now):
         r = st["rating"]
         cat = r.get("category", "altro")
@@ -2324,6 +2336,10 @@ function topNews(){
  pool.forEach(function(r){r._k=0.5*r.sc+0.5*r.tr;});
  pool.sort(function(a,b){return b._k-a._k;});
  var out=[],cats={},frs={},seen=[];
+ (D.rows||[]).forEach(function(r){
+  var tp=Date.parse(r.p);
+  if(r.st==='ignored'||r.st==='own'||mins>r.sc||day>tp+172800000||tp>=day)return;
+  seen=seen.concat([toks(r.h),toks(r.ot)].filter(function(x){return x.length;}));});
  for(var i=0;pool.length>i&&cnt>out.length;i++){
   var r=pool[i],fr=(r.f||'').toLowerCase().trim(),sets=[toks(r.h),toks(r.ot)].filter(function(x){return x.length;});
   if((cats[r.cat]||0)>=cap||(fr&&frs[fr])||sameTopic(sets,seen))continue;
