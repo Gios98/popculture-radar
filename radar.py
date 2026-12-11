@@ -2610,7 +2610,7 @@ def publish_wordpress(state, cfg, now, force=False):
     start = 0
     tpl = hashlib.sha1(PRESS_HTML.encode("utf-8")).hexdigest()[:8]
     if int(mem.get("pv", 0)) > 0 and mem.get("vt") and mem.get("pv_tpl") == tpl and (now - parse_iso(mem["vt"])) < dt.timedelta(hours=3):
-        start = int(mem["pv"])
+        start = max(0, int(mem["pv"]) - 1)  # ogni giro prova una versione più completa
     last_err = None
     for variant in range(start, 5):
         if variant:
