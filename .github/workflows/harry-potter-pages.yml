@@ -28,8 +28,7 @@ jobs:
         uses: actions/checkout@v4
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
-        with:
-          enablement: true
+        # GitHub Pages must be enabled once in repository Settings > Pages.
       - name: Upload website
         uses: actions/upload-pages-artifact@v3
         with:
