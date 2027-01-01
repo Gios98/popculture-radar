@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#11101b">
+<title>Harry Potter e la Pietra Filosofale — Serie TV HBO</title>
+<style>
+:root{--gold:#e4c98d;--gold2:#f6e8c5;--cream:#e9dfca;--muted:#bcb2c3;--line:#94784d;--night:#100f19;--violet:#21192e}
+*{box-sizing:border-box}
+html,body{margin:0;width:100%;height:100%;background:transparent}
+body{display:grid;place-items:center;padding:12px;color:var(--cream);font-family:Georgia,"Times New Roman",serif}
+.frame{width:min(100%,1100px);aspect-ratio:16/9;min-height:0;position:relative;overflow:hidden;border:1.5px solid rgba(228,201,141,.82);border-radius:22px;background:
+radial-gradient(ellipse at 50% 0%,rgba(119,87,145,.32),transparent 54%),
+radial-gradient(ellipse at 3% 100%,rgba(135,91,45,.18),transparent 35%),
+linear-gradient(135deg,#21192e 0%,#11101b 54%,#1d1728 100%);
+box-shadow:0 16px 55px #0009,inset 0 0 45px #e4c98d0c;padding:2.6% 3.2%;display:flex;flex-direction:column;gap:2.2%}
+.frame:before{content:"";position:absolute;inset:10px;border:1px solid rgba(228,201,141,.2);border-radius:15px;pointer-events:none}
+.star{position:absolute;color:#e8d39c88;font-size:17px;text-shadow:0 0 12px #e8d39c66}
+.s1{top:7%;left:5%}.s2{top:19%;right:5%;font-size:12px}.s3{bottom:8%;left:7%;font-size:11px}.s4{bottom:17%;right:5%}
+header{text-align:center;position:relative;z-index:1;flex:0 0 auto}
+.kicker{font:700 clamp(8px,1vw,12px) Arial,sans-serif;letter-spacing:.34em;color:var(--gold);text-transform:uppercase}
+h1{font-size:clamp(20px,3.15vw,39px);line-height:1.08;letter-spacing:.035em;color:var(--gold2);text-transform:uppercase;text-shadow:0 2px 18px #d8b77945;margin:7px auto 5px;max-width:920px}
+.subtitle{display:inline-block;font:700 clamp(10px,1.25vw,15px) Arial,sans-serif;letter-spacing:.36em;color:#d3b77f;border-top:1px solid #94784d99;border-bottom:1px solid #94784d99;padding:5px 16px}
+.main{display:grid;grid-template-columns:1.02fr .98fr;gap:2.4%;flex:1;min-height:0;position:relative;z-index:1}
+.count-card{border:1px solid #b99b626e;border-radius:16px;background:linear-gradient(145deg,#332641d9,#191523ed);padding:5.5%;display:flex;flex-direction:column;justify-content:center;text-align:center;min-height:0;box-shadow:inset 0 0 25px #e8c9830b}
+.label{font:700 clamp(8px,.9vw,11px) Arial,sans-serif;letter-spacing:.24em;color:var(--gold);text-transform:uppercase}
+#nextTitle{font-size:clamp(19px,2.65vw,32px);line-height:1.1;color:white;margin:10px 0 6px}
+#nextDate{font:clamp(10px,1.1vw,13px) Arial,sans-serif;color:var(--muted)}
+.clock{display:grid;grid-template-columns:repeat(4,1fr);gap:7px;margin:6.5% 0 0}
+.unit{background:linear-gradient(180deg,#40334e,#2a2236);border:1px solid #d5b97838;border-radius:9px;padding:8px 2px 6px}
+.unit strong{display:block;font:bold clamp(18px,2.4vw,29px) Arial,sans-serif;color:var(--gold2);font-variant-numeric:tabular-nums}
+.unit span{display:block;font:700 clamp(6px,.65vw,8px) Arial,sans-serif;letter-spacing:.08em;color:#c5b9c9;margin-top:3px}
+.schedule{display:flex;flex-direction:column;min-height:0}
+.schedule-title{display:flex;justify-content:space-between;align-items:center;margin:0 2px 8px;gap:8px}
+.schedule-title h2{font:700 clamp(9px,1vw,12px) Arial,sans-serif;letter-spacing:.16em;color:var(--gold);margin:0}
+#progress{font:10px Arial,sans-serif;color:var(--muted);white-space:nowrap}
+.list{display:grid;grid-template-columns:1fr 1fr;grid-template-rows:repeat(4,minmax(0,1fr));gap:6px;flex:1;min-height:0}
+.ep{display:flex;align-items:center;gap:7px;min-width:0;padding:5px 7px;border-radius:9px;background:#ffffff09;border:1px solid #ffffff13}
+.ep.final{border-color:#d6b66e88;background:#8a63321c}
+.ep.current{border-color:#e4c98d;background:#e4c98d18;box-shadow:0 0 12px #e4c98d18}
+.num{width:24px;height:24px;flex:0 0 24px;display:grid;place-items:center;border-radius:7px;background:#493951;color:var(--gold2);font:bold 13px Georgia}
+.epinfo{flex:1;min-width:0}
+.epname{font:bold clamp(8px,.9vw,11px) Arial,sans-serif;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.epdate{font:clamp(7px,.72vw,9px) Arial,sans-serif;color:#c3b9c9;margin-top:3px;white-space:nowrap}
+.status{font:700 7px Arial,sans-serif;letter-spacing:.08em;color:var(--gold);margin-top:3px}
+.ep.done .status{color:#a7c3a4}
+.ep input{width:13px;height:13px;flex:0 0 13px;accent-color:#d5b978;margin:0;cursor:pointer}
+footer{text-align:center;position:relative;z-index:1;flex:0 0 auto;font:700 clamp(7px,.75vw,9px) Arial,sans-serif;letter-spacing:.28em;color:#cdb47e;padding-top:1%;border-top:1px solid #94784d55}
+@media(max-width:580px){body{padding:4px}.frame{aspect-ratio:auto;min-height:96vh;padding:18px 14px;gap:13px}.main{grid-template-columns:1fr;grid-template-rows:auto 1fr;gap:14px}.count-card{padding:16px}.list{grid-template-columns:1fr;grid-template-rows:none}.ep{padding:8px}.epname{font-size:11px}.epdate{font-size:9px}.unit strong{font-size:23px}h1{font-size:23px}}
+</style>
+</head>
+<body>
+<main class="frame">
+ <span class="star s1">✦</span><span class="star s2">✧</span><span class="star s3">✧</span><span class="star s4">✦</span>
+ <header>
+  <div class="kicker">✧ Il mondo magico presenta ✧</div>
+  <h1>Harry Potter e la Pietra Filosofale</h1>
+  <div class="subtitle">SERIE TV HBO</div>
+ </header>
+ <section class="main">
+  <div class="count-card">
+   <div class="label">Prossimo appuntamento</div>
+   <h2 id="nextTitle">Episodio 3</h2>
+   <div id="nextDate">Lunedì 4 gennaio 2027 · ore 02:00</div>
+   <div class="clock">
+    <div class="unit"><strong id="days">00</strong><span>GIORNI</span></div>
+    <div class="unit"><strong id="hours">00</strong><span>ORE</span></div>
+    <div class="unit"><strong id="minutes">00</strong><span>MINUTI</span></div>
+    <div class="unit"><strong id="seconds">00</strong><span>SECONDI</span></div>
+   </div>
+  </div>
+  <div class="schedule">
+   <div class="schedule-title"><h2>CALENDARIO DEGLI EPISODI</h2><span id="progress">0 / 8 VISTI</span></div>
+   <div class="list" id="episodes"></div>
+  </div>
+ </section>
+ <footer>✦ LA MAGIA STA PER COMINCIARE ✦</footer>
+</main>
+<script>
+const episodes=[
+{n:1,date:"Ven 25 dicembre 2026",time:"09:00",iso:"2026-12-25T09:00:00+01:00"},
+{n:2,date:"Ven 25 dicembre 2026",time:"09:00",iso:"2026-12-25T09:00:00+01:00"},
+{n:3,date:"Lun 4 gennaio 2027",time:"02:00",iso:"2027-01-04T02:00:00+01:00"},
+{n:4,date:"Lun 11 gennaio 2027",time:"02:00",iso:"2027-01-11T02:00:00+01:00"},
+{n:5,date:"Lun 18 gennaio 2027",time:"02:00",iso:"2027-01-18T02:00:00+01:00"},
+{n:6,date:"Lun 25 gennaio 2027",time:"02:00",iso:"2027-01-25T02:00:00+01:00"},
+{n:7,date:"Lun 1 febbraio 2027",time:"02:00",iso:"2027-02-01T02:00:00+01:00"},
+{n:8,date:"Lun 8 febbraio 2027",time:"02:00",iso:"2027-02-08T02:00:00+01:00",finale:true}
+].map(e=>({...e,ts:Date.parse(e.iso)}));
+const key="hp-philosophers-stone-hbo-seen-v1";
+let seen=[];try{seen=JSON.parse(localStorage.getItem(key)||"[]")}catch(e){}
+const root=document.getElementById("episodes");
+episodes.forEach(e=>{
+ const el=document.createElement("label");el.className="ep"+(e.finale?" final":"");el.dataset.n=e.n;
+ el.innerHTML='<span class="num">'+e.n+'</span><span class="epinfo"><span class="epname">Episodio '+e.n+(e.finale?' · FINALE':'')+'</span><span class="epdate">'+e.date+' · '+e.time+'</span><span class="status"></span></span><input type="checkbox" aria-label="Segna episodio '+e.n+' come visto">';
+ const cb=el.querySelector("input");cb.checked=seen.includes(e.n);
+ cb.addEventListener("change",()=>{seen=cb.checked?[...seen,e.n]:seen.filter(x=>x!==e.n);try{localStorage.setItem(key,JSON.stringify(seen))}catch(e){};update()});
+ root.appendChild(el);
+});
+const pad=n=>String(n).padStart(2,"0");
+function update(){
+ const now=Date.now(),next=episodes.find(e=>e.ts>now);
+ document.getElementById("progress").textContent=seen.length+" / 8 VISTI";
+ document.querySelectorAll(".ep").forEach(el=>{
+  const e=episodes.find(x=>x.n===Number(el.dataset.n));
+  el.classList.toggle("done",seen.includes(e.n));el.classList.toggle("current",!!next&&next.n===e.n);
+  el.querySelector(".status").textContent=seen.includes(e.n)?"✓ VISTO":e.ts<=now?"TRASMESSO":next&&next.n===e.n?"PROSSIMO":"IN ARRIVO";
+ });
+ if(!next){document.getElementById("nextTitle").textContent="La magia è compiuta!";document.getElementById("nextDate").textContent="Tutti gli episodi sono stati trasmessi.";["days","hours","minutes","seconds"].forEach(id=>document.getElementById(id).textContent="00");return}
+ document.getElementById("nextTitle").textContent=next.n===8?"Episodio 8 – Finale":"Episodio "+next.n;
+ document.getElementById("nextDate").textContent=next.date+" · ore "+next.time;
+ let diff=Math.max(0,next.ts-now),d=Math.floor(diff/86400000);diff%=86400000;
+ let h=Math.floor(diff/3600000);diff%=3600000;let m=Math.floor(diff/60000),s=Math.floor(diff%60000/1000);
+ document.getElementById("days").textContent=pad(d);document.getElementById("hours").textContent=pad(h);
+ document.getElementById("minutes").textContent=pad(m);document.getElementById("seconds").textContent=pad(s);
+}
+update();setInterval(update,1000);
+</script>
+</body></html>
